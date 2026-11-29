@@ -150,6 +150,9 @@ type alias PlayState =
     , joinName : String
     , joining : Bool
     , chatDraft : String
+    , typingUntil : Int
+    , typingSentAt : Int
+    , toast : Maybe ( Api.ChatMessage, Int )
     }
 
 
@@ -173,6 +176,9 @@ newPlay id name =
     , joinName = name
     , joining = False
     , chatDraft = ""
+    , typingUntil = 0
+    , typingSentAt = 0
+    , toast = Nothing
     }
 
 
@@ -379,6 +385,9 @@ update msg model =
             case D.decodeValue Api.serverMsgDecoder v of
                 Ok (Api.State g) ->
                     ( model, Task.perform (GotGame g) Time.now )
+
+                Ok (Api.Typing _) ->
+                    ( mapPlay (\p -> { p | typingUntil = model.now + 3500 }) model, Task.perform Tick Time.now )
 
                 Ok (Api.Problem p) ->
                     let
@@ -593,7 +602,19 @@ update msg model =
             toast e model
 
         ChatInput t ->
-            ( mapPlay (\p -> { p | chatDraft = String.left 300 t }) model, Cmd.none )
+            case model.play of
+                Just p ->
+                    -- Tell the other side we're typing, at most every 2s.
+                    if t /= "" && model.now - p.typingSentAt > 2000 then
+                        ( mapPlay (\s -> { s | chatDraft = String.left 300 t, typingSentAt = model.now }) model
+                        , wsSend (JE.object [ ( "type", JE.string "typing" ) ])
+                        )
+
+                    else
+                        ( mapPlay (\s -> { s | chatDraft = String.left 300 t }) model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
 
         SendChat ->
             case model.play of
@@ -808,15 +829,34 @@ receive g at p model =
                 Nothing ->
                     Nothing
 
+        newToast =
+            case ( prev, List.head (List.reverse g.chat) ) of
+                ( Just old, Just newest ) ->
+                    if not newest.mine && List.length g.chat > List.length old.chat then
+                        Just ( newest, at )
+
+                    else
+                        p.toast
+
+                _ ->
+                    p.toast
+
         p2 =
             { p
                 | game = Just g
+                , toast = newToast
                 , receivedAt = at
                 , optimistic = Nothing
                 , sent = Nothing
                 , animate = moved && not dropped
                 , selected = stillSelected
                 , joining = False
+                , typingUntil =
+                    if List.length g.chat > (prev |> Maybe.map (.chat >> List.length) |> Maybe.withDefault 0) then
+                        0
+
+                    else
+                        p.typingUntil
                 , overlayClosed = p.overlayClosed && g.status == Over
                 , viewing =
                     if moved then
@@ -1001,14 +1041,21 @@ subscriptions model =
                 Nothing ->
                     False
     in
+    let
+        typingShown =
+            model.play |> Maybe.map (\p -> p.typingUntil > model.now || (p.toast |> Maybe.map (\( _, at ) -> model.now - at < 5000) |> Maybe.withDefault False)) |> Maybe.withDefault False
+    in
     Sub.batch
         [ wsMessage WsMessage
         , wsStatus WsStatus
         , if ticking then
             Time.every 100 Tick
 
+          else if typingShown then
+            Time.every 500 Tick
+
           else
-            Sub.none
+            Time.every 2000 Tick
         , case model.play of
             Just _ ->
                 Browser.Events.onKeyDown (D.map KeyDown (keyIfNotTyping))
@@ -1514,7 +1561,36 @@ viewPlay model p =
                     , playerBar model p g bottomSide caps
                     ]
                 , viewPanel model p g
+                , viewChatToast model.now p
                 ]
+
+
+{-| The opponent's newest chat line, dropped in from the top and faded out by
+CSS. Keyed by message id so each new message replays the animation.
+-}
+viewChatToast : Int -> PlayState -> Html Msg
+viewChatToast now p =
+    case p.toast of
+        Just ( m, at ) ->
+            if now - at < 5000 then
+                Keyed.node "div"
+                    [ class "ctoast-wrap", A.attribute "aria-live" "polite" ]
+                    [ ( String.fromInt m.id
+                      , div [ class "ctoast" ]
+                            [ span [ class ("ctoast-side side-" ++ Maybe.withDefault "none" m.side) ] []
+                            , div [ class "ctoast-body" ]
+                                [ div [ class "ctoast-name" ] [ text m.name ]
+                                , div [ class "ctoast-text" ] [ text m.text ]
+                                ]
+                            ]
+                      )
+                    ]
+
+            else
+                text ""
+
+        Nothing ->
+            text ""
 
 
 shownBoard : PlayState -> Game -> String
@@ -1595,6 +1671,11 @@ playerBar model p g side caps =
                             [ text s.name
                             , if you then
                                 span [ class "you-tag" ] [ text "you" ]
+
+                              else
+                                text ""
+                            , if not you && p.typingUntil > model.now then
+                                span [ class "dots bar-dots", A.title "Typing a message" ] [ span [] [], span [] [], span [] [] ]
 
                               else
                                 text ""
@@ -2147,8 +2228,11 @@ statusLine p g =
 
 
 viewPanel : Model -> PlayState -> Game -> Html Msg
-viewPanel _ p g =
+viewPanel model p g =
     let
+        now =
+            model.now
+
         ( line, tone ) =
             statusLine p g
     in
@@ -2174,12 +2258,12 @@ viewPanel _ p g =
             , navBtn "⇅" "Flip board" Flip False
             ]
         , viewActions p g
-        , viewChat p g
+        , viewChat now p g
         ]
 
 
-viewChat : PlayState -> Game -> Html Msg
-viewChat p g =
+viewChat : Int -> PlayState -> Game -> Html Msg
+viewChat now p g =
     if g.you == Nothing && List.isEmpty g.chat then
         text ""
 
@@ -2187,10 +2271,10 @@ viewChat p g =
         section [ class "chat" ]
             [ Keyed.node "div"
                 [ class "chat-log", A.id "chat-log", A.attribute "aria-live" "polite" ]
-                (if List.isEmpty g.chat then
+                ((if List.isEmpty g.chat && p.typingUntil <= now then
                     [ ( "empty", div [ class "chat-empty" ] [ text "Say hi to your opponent" ] ) ]
 
-                 else
+                  else
                     List.map
                         (\m ->
                             ( String.fromInt m.id
@@ -2205,6 +2289,17 @@ viewChat p g =
                             )
                         )
                         g.chat
+                 )
+                    ++ (if p.typingUntil > now then
+                            [ ( "typing"
+                              , div [ class "msg typing", A.attribute "aria-label" "typing" ]
+                                    [ span [ class "dots" ] [ span [] [], span [] [], span [] [] ] ]
+                              )
+                            ]
+
+                        else
+                            []
+                       )
                 )
             , if g.you /= Nothing then
                 Html.form [ class "chat-form", E.onSubmit SendChat ]

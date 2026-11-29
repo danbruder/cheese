@@ -145,6 +145,7 @@ async fn ws(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap, 
 async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, socket: WebSocket) {
     let (mut tx, mut rx) = socket.split();
     let mut changes = room.tx.subscribe();
+    let mut typing = room.typing.subscribe();
     app.hub.connect(&room, player);
     let state = |app: &App| json!({"type": "state", "game": app.hub.view(&room, player)}).to_string();
     let every = std::time::Duration::from_secs(25);
@@ -181,6 +182,19 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
                     }
                     if tx.send(Message::Text(state(&app).into())).await.is_err() {
                         break;
+                    }
+                }
+                who = typing.recv() => {
+                    let side = match who {
+                        Ok(w) if Some(w) != player => room.game.lock().unwrap().side_of(w),
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        _ => None,
+                    };
+                    if let Some(side) = side {
+                        let msg = json!({"type": "typing", "side": side.name()}).to_string();
+                        if tx.send(Message::Text(msg.into())).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 _ = ping.tick() => {

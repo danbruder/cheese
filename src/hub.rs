@@ -19,6 +19,8 @@ use crate::players;
 pub struct Room {
     pub game: Mutex<Game>,
     pub tx: broadcast::Sender<()>,
+    /// Who just typed in the chat (not saved, not part of the snapshot).
+    pub typing: broadcast::Sender<i64>,
     online: Mutex<HashMap<i64, usize>>,
     sockets: AtomicU64,
     timer: AtomicU64,
@@ -42,6 +44,7 @@ pub enum Action {
     DeclineDraw,
     Rematch,
     Chat { text: String },
+    Typing,
 }
 
 impl Hub {
@@ -53,6 +56,7 @@ impl Hub {
         Arc::new(Room {
             game: Mutex::new(game),
             tx: broadcast::channel(16).0,
+            typing: broadcast::channel(16).0,
             online: Mutex::default(),
             sockets: AtomicU64::new(0),
             timer: AtomicU64::new(0),
@@ -130,6 +134,12 @@ impl Hub {
 
     /// Applies a player's action, saves it and tells everyone watching.
     pub fn act(&self, room: &Arc<Room>, player: i64, action: Action) -> Result<()> {
+        if let Action::Typing = action {
+            if room.game.lock().unwrap().side_of(player).is_some() {
+                let _ = room.typing.send(player);
+            }
+            return Ok(());
+        }
         if let Action::Chat { text } = &action {
             let id = {
                 let g = room.game.lock().unwrap();
@@ -155,7 +165,7 @@ impl Hub {
                 Action::OfferDraw => g.offer_draw(player, now),
                 Action::DeclineDraw => g.decline_draw(player),
                 Action::Rematch => g.rematch(player).map(|n| new_game = n),
-                Action::Chat { .. } => Ok(()),
+                Action::Chat { .. } | Action::Typing => Ok(()),
             };
             if let Err(e) = res {
                 // A failed action may still have ended the game on time.

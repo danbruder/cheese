@@ -116,6 +116,7 @@ type alias Game =
 
 type ServerMsg
     = State Game
+    | Typing String
     | Problem String
 
 
@@ -244,6 +245,9 @@ serverMsgDecoder =
                 case t of
                     "state" ->
                         D.map State (D.field "game" gameDecoder)
+
+                    "typing" ->
+                        D.map Typing (D.field "side" D.string)
 
                     _ ->
                         D.map Problem (D.oneOf [ D.field "message" D.string, D.succeed "Something went wrong." ])

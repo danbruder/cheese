@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#141311">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -77,6 +77,17 @@
         }, true);
       });
 
+      // ---- No zoom. iOS ignores user-scalable, so also stop pinch gestures
+      // and a second tap within 350ms on the board area (two quick taps to
+      // move a piece otherwise zoom the page).
+      document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+      var lastTap = 0;
+      document.addEventListener("touchend", function (e) {
+        var now = Date.now();
+        if (now - lastTap < 350 && e.target.closest && e.target.closest(".board-frame") && !e.target.closest("button, input, a")) e.preventDefault();
+        lastTap = now;
+      }, { passive: false });
+
       // ---- The game socket, reconnecting with backoff.
       var socket = null, wanted = null, retry = 0, timer = null;
       function connect() {
@@ -84,7 +95,7 @@
         var id = wanted;
         var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + encodeURIComponent(id));
         socket = s;
-        s.onopen = function () { retry = 0; app.ports.wsStatus.send(true); };
+        s.onopen = function () { retry = 0; app.ports.wsStatus.send(true); checkVersion(); };
         s.onmessage = function (e) {
           try { app.ports.wsMessage.send(JSON.parse(e.data)); } catch (err) {}
           // Keep the newest move in view.
@@ -178,7 +189,8 @@
         else if (kind === "end") { tone(t, 659, 0.08, 0.3); tone(t + 0.12, 523, 0.08, 0.3); tone(t + 0.24, 392, 0.08, 0.5); }
       });
 
-      // ---- New deploy? Reload, unless a game is on (then wait for it to end).
+      // ---- New deploy? Reload. Game state lives on the server, so this is
+      // safe mid-game; a socket reopening after the restart checks at once.
       var BUILD = document.querySelector('meta[name="cheese-build"]').content;
       var checking = false;
       function checkVersion() {
@@ -187,14 +199,16 @@
         fetch("/version", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.text() : null; })
           .then(function (v) {
-            if (v && v !== BUILD && !document.querySelector(".board.interactive, .clock.running")) location.reload();
+            // Don't throw away a half-typed message.
+            var el = document.activeElement;
+            if (v && v !== BUILD && !(el && el.value)) location.reload();
           })
           .catch(function () {})
           .finally(function () { checking = false; });
       }
       app.ports.checkVersion.subscribe(checkVersion);
       document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") checkVersion(); });
-      setInterval(function () { if (document.visibilityState === "visible") checkVersion(); }, 60000);
+      setInterval(function () { if (document.visibilityState === "visible") checkVersion(); }, 20000);
     });
   </script>
 </body>
