@@ -17,13 +17,18 @@ RUN cd frontend && mkdir -p src \
 # Rust dependencies, compiled once and cached until Cargo.lock changes.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && echo 'fn main() {}' > build.rs \
- && cargo build --release --locked && rm -rf src build.rs target/release/.fingerprint/cheese-*
+ && cargo build --release --locked \
+ && rm -rf src build.rs target/release/.fingerprint/cheese-* target/release/build/cheese-* target/release/deps/cheese-*
 
 COPY build.rs ./
 COPY frontend frontend
 COPY static static
 COPY src src
-RUN cargo build --release --locked && cp target/release/cheese /usr/local/bin/cheese
+# COPY keeps old mtimes, which can look older than the stub above: touch so
+# cargo rebuilds (and re-runs build.rs, which embeds the Elm app).
+RUN touch build.rs src/main.rs && cargo build --release --locked \
+ && cp target/release/cheese /usr/local/bin/cheese \
+ && strings /usr/local/bin/cheese | grep -q 'Elm.Main.init' || (echo 'frontend not embedded' && exit 1)
 
 # Run: small Debian with just the binary.
 FROM debian:bookworm-slim
