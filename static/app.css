@@ -651,7 +651,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .panel {
   display: flex; flex-direction: column;
   gap: 12px;
-  height: calc(var(--board) + 124px);
+  height: calc(var(--board) * 0.9 + 124px);
   min-height: 420px;
   padding: 16px;
   border-radius: var(--r);
@@ -725,6 +725,46 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .actions { display: flex; gap: 8px; }
 .actions .btn { flex: 1; }
 .actions .result-actions { margin: 0; }
+
+/* ------------------------------------------------------------ chat */
+
+.chat { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.chat-log {
+  height: 150px;
+  overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-3) transparent;
+}
+.chat-empty { margin: auto; color: var(--faint); font-size: 0.88rem; }
+.msg {
+  align-self: flex-start;
+  max-width: 85%;
+  display: grid;
+  padding: 6px 11px 7px;
+  border-radius: 14px 14px 14px 4px;
+  background: var(--surface-3);
+  font-size: 0.92rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  animation: pop 0.3s var(--spring) both;
+}
+.msg.mine { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--gold); color: var(--gold-ink); }
+.msg-name { font-size: 0.72rem; font-weight: 700; color: var(--muted); }
+.chat-form { display: flex; gap: 6px; }
+.chat-form input { min-height: 40px; border-radius: 999px; padding: 0 16px; }
+.chat-send {
+  flex: none;
+  width: 40px; height: 40px;
+  border-radius: 50%;
+  font-size: 1.1rem; font-weight: 700;
+  color: var(--gold-ink);
+  background: var(--gold);
+  transition: transform 0.15s var(--spring), opacity 0.2s;
+}
+.chat-send:disabled { opacity: 0.35; }
+.chat-send:active:not(:disabled) { transform: scale(0.9); }
 
 /* ------------------------------------------------------------ account */
 

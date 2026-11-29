@@ -91,6 +91,8 @@
           requestAnimationFrame(function () {
             var m = document.getElementById("moves");
             if (m && !document.querySelector(".board.past")) { m.scrollTop = m.scrollHeight; m.scrollLeft = m.scrollWidth; }
+            var c = document.getElementById("chat-log");
+            if (c) c.scrollTop = c.scrollHeight;
           });
         };
         s.onclose = function () {
@@ -172,6 +174,7 @@
         else if (kind === "capture") { knock(t, 300, 0.4, 0.06); knock(t + 0.045, 520, 0.3, 0.08); }
         else if (kind === "check") { knock(t, 380, 0.3, 0.06); tone(t + 0.03, 1320, 0.08, 0.22); }
         else if (kind === "start") { tone(t, 523, 0.08, 0.25); tone(t + 0.09, 784, 0.08, 0.35); }
+        else if (kind === "chat") { tone(t, 880, 0.05, 0.12); tone(t + 0.08, 1175, 0.05, 0.18); }
         else if (kind === "end") { tone(t, 659, 0.08, 0.3); tone(t + 0.12, 523, 0.08, 0.3); tone(t + 0.24, 392, 0.08, 0.5); }
       });
 

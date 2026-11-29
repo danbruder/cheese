@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
+use crate::chat;
 use crate::db::{now_ms, Db};
+use crate::util::oops;
 use crate::game::{Game, Names};
 use crate::players;
 
@@ -39,6 +41,7 @@ pub enum Action {
     OfferDraw,
     DeclineDraw,
     Rematch,
+    Chat { text: String },
 }
 
 impl Hub {
@@ -89,9 +92,12 @@ impl Hub {
             })
         };
         let names = Names { white: name(game.white), black: name(game.black) };
+        let chat = chat::recent(&conn, &game.id, viewer, game.white, game.black).unwrap_or_default();
         drop(conn);
         let online = room.online.lock().unwrap().clone();
-        game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms())
+        let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
+        v["chat"] = Value::Array(chat);
+        v
     }
 
     pub fn connect(&self, room: &Arc<Room>, player: Option<i64>) {
@@ -124,6 +130,18 @@ impl Hub {
 
     /// Applies a player's action, saves it and tells everyone watching.
     pub fn act(&self, room: &Arc<Room>, player: i64, action: Action) -> Result<()> {
+        if let Action::Chat { text } = &action {
+            let id = {
+                let g = room.game.lock().unwrap();
+                if g.side_of(player).is_none() {
+                    return Err(oops("Only the players can chat."));
+                }
+                g.id.clone()
+            };
+            chat::post(&self.db.write(), &id, player, text)?;
+            let _ = room.tx.send(());
+            return Ok(());
+        }
         let now = now_ms();
         let mut new_game = None;
         {
@@ -137,6 +155,7 @@ impl Hub {
                 Action::OfferDraw => g.offer_draw(player, now),
                 Action::DeclineDraw => g.decline_draw(player),
                 Action::Rematch => g.rematch(player).map(|n| new_game = n),
+                Action::Chat { .. } => Ok(()),
             };
             if let Err(e) = res {
                 // A failed action may still have ended the game on time.

@@ -10,7 +10,10 @@ use std::sync::Arc;
 pub type Conn = r2d2::PooledConnection<SqliteConnectionManager>;
 
 /// Schema changes, in order. Never edit a shipped one; add the next file.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("migrations/0001_init.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init", include_str!("migrations/0001_init.sql")),
+    ("0002_chat", include_str!("migrations/0002_chat.sql")),
+];
 
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;

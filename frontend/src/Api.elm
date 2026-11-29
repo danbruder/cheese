@@ -1,5 +1,6 @@
 module Api exposing
-    ( Clock
+    ( ChatMessage
+    , Clock
     , Game
     , Me
     , Player
@@ -80,6 +81,15 @@ type alias Clock =
     }
 
 
+type alias ChatMessage =
+    { id : Int
+    , name : String
+    , text : String
+    , side : Maybe String
+    , mine : Bool
+    }
+
+
 type alias Game =
     { id : String
     , status : Status
@@ -100,6 +110,7 @@ type alias Game =
     , drawOffer : Maybe String
     , rematchOffer : Maybe String
     , rematchId : Maybe String
+    , chat : List ChatMessage
     }
 
 
@@ -212,6 +223,17 @@ gameDecoder =
         |> maybe "drawOffer" D.string
         |> maybe "rematchOffer" D.string
         |> maybe "rematchId" D.string
+        |> andMap (D.oneOf [ D.field "chat" (D.list chatDecoder), D.succeed [] ])
+
+
+chatDecoder : Decoder ChatMessage
+chatDecoder =
+    D.map5 ChatMessage
+        (D.field "id" D.int)
+        (D.field "name" D.string)
+        (D.field "text" D.string)
+        (D.oneOf [ D.field "side" (D.nullable D.string), D.succeed Nothing ])
+        (D.field "mine" D.bool)
 
 
 serverMsgDecoder : Decoder ServerMsg

@@ -15,6 +15,7 @@ Backend (`src/`):
   rematch, the per-viewer JSON (`view`), saving/loading, the games list.
 - `chess.rs`: the rules (cozy-chess), SAN, endings, board encoding.
 - `hub.rs`: live rooms, presence, applying actions, flag timers.
+- `chat.rs`: in-game chat between the two players (spectators read).
 - `db.rs` + `src/migrations/`: SQLite pools (one writer, readers, WAL) and
   versioned migrations.
 

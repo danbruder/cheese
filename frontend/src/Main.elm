@@ -149,6 +149,7 @@ type alias PlayState =
     , overlayClosed : Bool
     , joinName : String
     , joining : Bool
+    , chatDraft : String
     }
 
 
@@ -171,6 +172,7 @@ newPlay id name =
     , overlayClosed = False
     , joinName = name
     , joining = False
+    , chatDraft = ""
     }
 
 
@@ -302,6 +304,8 @@ type Msg
     | SignOut
     | SignedOut (Result String Api.Player)
     | DismissToast Int
+    | ChatInput String
+    | SendChat
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -588,6 +592,23 @@ update msg model =
         SignedOut (Err e) ->
             toast e model
 
+        ChatInput t ->
+            ( mapPlay (\p -> { p | chatDraft = String.left 300 t }) model, Cmd.none )
+
+        SendChat ->
+            case model.play of
+                Just p ->
+                    if String.trim p.chatDraft == "" then
+                        ( model, Cmd.none )
+
+                    else
+                        ( mapPlay (\s -> { s | chatDraft = "" }) model
+                        , wsSend (JE.object [ ( "type", JE.string "chat" ), ( "text", JE.string p.chatDraft ) ])
+                        )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
         DismissToast n ->
             if Maybe.map Tuple.first model.toast == Just n then
                 ( { model | toast = Nothing }, Cmd.none )
@@ -751,6 +772,18 @@ receive g at p model =
                 _ ->
                     Cmd.none
 
+        chatSound =
+            case ( prev, List.head (List.reverse g.chat) ) of
+                ( Just old, Just newest ) ->
+                    if not newest.mine && List.length g.chat > List.length old.chat then
+                        sound "chat"
+
+                    else
+                        Cmd.none
+
+                _ ->
+                    Cmd.none
+
         follow =
             case ( Maybe.andThen .rematchId prev, g.rematchId, g.you ) of
                 ( Nothing, Just id, Just _ ) ->
@@ -801,7 +834,7 @@ receive g at p model =
             else
                 p2
     in
-    ( { model | play = Just p3 }, Cmd.batch [ moveSound, statusSound, follow ] )
+    ( { model | play = Just p3 }, Cmd.batch [ moveSound, statusSound, chatSound, follow ] )
 
 
 canMove : PlayState -> Game -> Bool
@@ -2141,7 +2174,56 @@ viewPanel _ p g =
             , navBtn "⇅" "Flip board" Flip False
             ]
         , viewActions p g
+        , viewChat p g
         ]
+
+
+viewChat : PlayState -> Game -> Html Msg
+viewChat p g =
+    if g.you == Nothing && List.isEmpty g.chat then
+        text ""
+
+    else
+        section [ class "chat" ]
+            [ Keyed.node "div"
+                [ class "chat-log", A.id "chat-log", A.attribute "aria-live" "polite" ]
+                (if List.isEmpty g.chat then
+                    [ ( "empty", div [ class "chat-empty" ] [ text "Say hi to your opponent" ] ) ]
+
+                 else
+                    List.map
+                        (\m ->
+                            ( String.fromInt m.id
+                            , div [ classList [ ( "msg", True ), ( "mine", m.mine ) ] ]
+                                [ if m.mine then
+                                    text ""
+
+                                  else
+                                    span [ class "msg-name" ] [ text m.name ]
+                                , span [ class "msg-text" ] [ text m.text ]
+                                ]
+                            )
+                        )
+                        g.chat
+                )
+            , if g.you /= Nothing then
+                Html.form [ class "chat-form", E.onSubmit SendChat ]
+                    [ input
+                        [ A.value p.chatDraft
+                        , E.onInput ChatInput
+                        , A.placeholder "Message"
+                        , A.maxlength 300
+                        , A.attribute "aria-label" "Chat message"
+                        , A.attribute "enterkeyhint" "send"
+                        , A.attribute "autocomplete" "off"
+                        ]
+                        []
+                    , button [ class "chat-send", A.type_ "submit", A.disabled (String.trim p.chatDraft == ""), A.attribute "aria-label" "Send" ] [ text "↑" ]
+                    ]
+
+              else
+                text ""
+            ]
 
 
 navBtn : String -> String -> Msg -> Bool -> Html Msg
