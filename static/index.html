@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141311">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Cheese">
+  <title>__TITLE__</title>
+  <meta name="description" content="__DESCRIPTION__">
+  <meta property="og:title" content="__TITLE__">
+  <meta property="og:description" content="__DESCRIPTION__">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="/assets/icon-180.png">
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/icon-180.png">
+  <link rel="manifest" href="/assets/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap">
+  <meta name="cheese-build" content="__BUILD__">
+  <link rel="stylesheet" href="/assets/app.css?v=__BUILD__">
+  <link rel="preload" as="image" href="/assets/pieces/wP.svg">
+  <script src="/assets/main.js?v=__BUILD__" defer></script>
+</head>
+<body>
+  <noscript>Cheese needs JavaScript to run.</noscript>
+  <script>
+    addEventListener("DOMContentLoaded", function () {
+      var app = Elm.Main.init({ flags: { origin: location.origin } });
+
+      // ---- Board pointer positions. Elm can't measure elements inside an
+      // event decoder, so tag each pointer event that starts on the board
+      // with its position as a fraction of the board (cheeseX, cheeseY), and
+      // capture the pointer so the drag keeps reporting outside the board.
+      var activeBoard = null;
+      ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach(function (type) {
+        document.addEventListener(type, function (e) {
+          var board = type === "pointerdown" ? (e.target.closest && e.target.closest("#board")) : activeBoard;
+          if (!board) return;
+          if (type === "pointerdown") {
+            if (e.button !== 0) return;
+            activeBoard = board;
+            try { board.setPointerCapture(e.pointerId); } catch (err) {}
+            unlockAudio();
+          }
+          var r = board.getBoundingClientRect();
+          e.cheeseX = (e.clientX - r.left) / r.width;
+          e.cheeseY = (e.clientY - r.top) / r.height;
+          if (type === "pointerup" || type === "pointercancel") activeBoard = null;
+        }, true);
+      });
+
+      // ---- The game socket, reconnecting with backoff.
+      var socket = null, wanted = null, retry = 0, timer = null;
+      function connect() {
+        if (!wanted) return;
+        var id = wanted;
+        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + encodeURIComponent(id));
+        socket = s;
+        s.onopen = function () { retry = 0; app.ports.wsStatus.send(true); };
+        s.onmessage = function (e) {
+          try { app.ports.wsMessage.send(JSON.parse(e.data)); } catch (err) {}
+        };
+        s.onclose = function () {
+          if (socket !== s) return;
+          socket = null;
+          app.ports.wsStatus.send(false);
+          if (wanted === id) {
+            retry = Math.min(retry + 1, 6);
+            timer = setTimeout(connect, [250, 500, 1000, 2000, 4000, 6000][retry - 1]);
+          }
+        };
+      }
+      app.ports.wsOpen.subscribe(function (id) {
+        wanted = id;
+        clearTimeout(timer);
+        if (socket) { var old = socket; socket = null; old.close(); }
+        connect();
+      });
+      app.ports.wsClose.subscribe(function () {
+        wanted = null;
+        clearTimeout(timer);
+        if (socket) { var old = socket; socket = null; old.close(); }
+      });
+      app.ports.wsSend.subscribe(function (msg) {
+        if (socket && socket.readyState === 1) socket.send(JSON.stringify(msg));
+        else app.ports.wsMessage.send({ type: "error", message: "Still connecting. Try that again in a second." });
+      });
+      // Phones drop sockets in the background: reconnect on return.
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible" && wanted && !socket) { clearTimeout(timer); retry = 0; connect(); }
+      });
+
+      // ---- Links.
+      app.ports.copyText.subscribe(function (text) {
+        if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {});
+        var input = document.getElementById("share-link");
+        if (input) input.select();
+      });
+      app.ports.shareLink.subscribe(function (d) {
+        if (navigator.share) navigator.share(d).catch(function () {});
+        else if (navigator.clipboard) navigator.clipboard.writeText(d.url);
+      });
+
+      // ---- Sounds, made on the fly (no files): a wooden knock for a move,
+      // a sharper double for a capture, a bright ping for check, a chord to
+      // start and end.
+      var ctx = null;
+      function unlockAudio() {
+        if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; } }
+        if (ctx.state === "suspended") ctx.resume();
+      }
+      document.addEventListener("keydown", unlockAudio, { once: true });
+      document.addEventListener("click", unlockAudio, { once: true });
+      function knock(at, freq, gain, len) {
+        var o = ctx.createOscillator(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+        o.type = "triangle";
+        o.frequency.setValueAtTime(freq, at);
+        o.frequency.exponentialRampToValueAtTime(freq * 0.55, at + len);
+        f.type = "lowpass"; f.frequency.value = 2400;
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(gain, at + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+        o.connect(f); f.connect(g); g.connect(ctx.destination);
+        o.start(at); o.stop(at + len + 0.02);
+      }
+      function tone(at, freq, gain, len) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "sine"; o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(gain, at + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(at); o.stop(at + len + 0.02);
+      }
+      app.ports.sound.subscribe(function (kind) {
+        if (!ctx || ctx.state !== "running") return;
+        var t = ctx.currentTime + 0.005;
+        if (kind === "move") knock(t, 380, 0.35, 0.07);
+        else if (kind === "capture") { knock(t, 300, 0.4, 0.06); knock(t + 0.045, 520, 0.3, 0.08); }
+        else if (kind === "check") { knock(t, 380, 0.3, 0.06); tone(t + 0.03, 1320, 0.08, 0.22); }
+        else if (kind === "start") { tone(t, 523, 0.08, 0.25); tone(t + 0.09, 784, 0.08, 0.35); }
+        else if (kind === "end") { tone(t, 659, 0.08, 0.3); tone(t + 0.12, 523, 0.08, 0.3); tone(t + 0.24, 392, 0.08, 0.5); }
+      });
+
+      // ---- New deploy? Reload, unless a game is on (then wait for it to end).
+      var BUILD = document.querySelector('meta[name="cheese-build"]').content;
+      var checking = false;
+      function checkVersion() {
+        if (checking || BUILD === "dev") return;
+        checking = true;
+        fetch("/version", { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.text() : null; })
+          .then(function (v) {
+            if (v && v !== BUILD && !document.querySelector(".board.interactive, .clock.running")) location.reload();
+          })
+          .catch(function () {})
+          .finally(function () { checking = false; });
+      }
+      app.ports.checkVersion.subscribe(checkVersion);
+      document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") checkVersion(); });
+      setInterval(function () { if (document.visibilityState === "visible") checkVersion(); }, 60000);
+    });
+  </script>
+</body>
+</html>

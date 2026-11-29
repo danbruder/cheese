@@ -1,0 +1,311 @@
+module Api exposing
+    ( Clock
+    , Game
+    , Me
+    , Player
+    , Seat
+    , ServerMsg(..)
+    , Status(..)
+    , Summary
+    , claim
+    , createGame
+    , errorText
+    , gameDecoder
+    , me
+    , serverMsgDecoder
+    , setName
+    , signIn
+    , signOut
+    , summaryDecoder
+    )
+
+{-| The server's JSON, and the RPC calls. Game state arrives over the
+game's websocket (`serverMsgDecoder`); everything else is `POST /rpc/{method}`.
+-}
+
+import Http
+import Json.Decode as D exposing (Decoder)
+import Json.Encode as E
+
+
+type alias Player =
+    { id : Int
+    , name : String
+    , email : Maybe String
+    , claimed : Bool
+    }
+
+
+type alias Me =
+    { player : Player
+    , games : List Summary
+    }
+
+
+type Status
+    = Waiting
+    | Active
+    | Over
+
+
+type alias Summary =
+    { id : String
+    , status : Status
+    , result : Maybe String
+    , reason : Maybe String
+    , clock : Maybe ( Int, Int )
+    , plies : Int
+    , board : String
+    , turn : String
+    , updatedAt : String
+    , white : Maybe String
+    , black : Maybe String
+    , you : String
+    }
+
+
+type alias Seat =
+    { name : String
+    , claimed : Bool
+    , online : Bool
+    }
+
+
+type alias Clock =
+    { base : Int
+    , inc : Int
+    , white : Int
+    , black : Int
+    , running : Maybe String
+    }
+
+
+type alias Game =
+    { id : String
+    , status : Status
+    , white : Maybe Seat
+    , black : Maybe Seat
+    , you : Maybe String
+    , creator : Bool
+    , moves : List String
+    , sans : List String
+    , boards : List String
+    , turn : String
+    , legal : List String
+    , check : Maybe String
+    , lastMove : Maybe ( String, String )
+    , result : Maybe String
+    , reason : Maybe String
+    , clock : Maybe Clock
+    , drawOffer : Maybe String
+    , rematchOffer : Maybe String
+    , rematchId : Maybe String
+    }
+
+
+type ServerMsg
+    = State Game
+    | Problem String
+
+
+
+-- DECODERS
+
+
+andMap : Decoder a -> Decoder (a -> b) -> Decoder b
+andMap =
+    D.map2 (|>)
+
+
+field : String -> Decoder a -> Decoder (a -> b) -> Decoder b
+field name d =
+    andMap (D.field name d)
+
+
+maybe : String -> Decoder a -> Decoder (Maybe a -> b) -> Decoder b
+maybe name d =
+    andMap (D.oneOf [ D.field name (D.nullable d), D.succeed Nothing ])
+
+
+statusDecoder : Decoder Status
+statusDecoder =
+    D.string
+        |> D.map
+            (\s ->
+                case s of
+                    "waiting" ->
+                        Waiting
+
+                    "active" ->
+                        Active
+
+                    _ ->
+                        Over
+            )
+
+
+playerDecoder : Decoder Player
+playerDecoder =
+    D.succeed Player
+        |> field "id" D.int
+        |> field "name" D.string
+        |> maybe "email" D.string
+        |> field "claimed" D.bool
+
+
+summaryDecoder : Decoder Summary
+summaryDecoder =
+    D.succeed Summary
+        |> field "id" D.string
+        |> field "status" statusDecoder
+        |> maybe "result" D.string
+        |> maybe "reason" D.string
+        |> maybe "clock" (D.map2 Tuple.pair (D.field "base" D.int) (D.field "inc" D.int))
+        |> field "plies" D.int
+        |> field "board" D.string
+        |> field "turn" D.string
+        |> field "updatedAt" D.string
+        |> maybe "white" D.string
+        |> maybe "black" D.string
+        |> field "you" D.string
+
+
+seatDecoder : Decoder Seat
+seatDecoder =
+    D.map3 Seat (D.field "name" D.string) (D.field "claimed" D.bool) (D.field "online" D.bool)
+
+
+clockDecoder : Decoder Clock
+clockDecoder =
+    D.succeed Clock
+        |> field "base" D.int
+        |> field "inc" D.int
+        |> field "white" D.int
+        |> field "black" D.int
+        |> maybe "running" D.string
+
+
+pairDecoder : Decoder ( String, String )
+pairDecoder =
+    D.map2 Tuple.pair (D.index 0 D.string) (D.index 1 D.string)
+
+
+gameDecoder : Decoder Game
+gameDecoder =
+    D.succeed Game
+        |> field "id" D.string
+        |> field "status" statusDecoder
+        |> maybe "white" seatDecoder
+        |> maybe "black" seatDecoder
+        |> maybe "you" D.string
+        |> field "creator" D.bool
+        |> field "moves" (D.list D.string)
+        |> field "sans" (D.list D.string)
+        |> field "boards" (D.list D.string)
+        |> field "turn" D.string
+        |> field "legal" (D.list D.string)
+        |> maybe "check" D.string
+        |> maybe "lastMove" pairDecoder
+        |> maybe "result" D.string
+        |> maybe "reason" D.string
+        |> maybe "clock" clockDecoder
+        |> maybe "drawOffer" D.string
+        |> maybe "rematchOffer" D.string
+        |> maybe "rematchId" D.string
+
+
+serverMsgDecoder : Decoder ServerMsg
+serverMsgDecoder =
+    D.field "type" D.string
+        |> D.andThen
+            (\t ->
+                case t of
+                    "state" ->
+                        D.map State (D.field "game" gameDecoder)
+
+                    _ ->
+                        D.map Problem (D.oneOf [ D.field "message" D.string, D.succeed "Something went wrong." ])
+            )
+
+
+
+-- RPC
+
+
+rpc : String -> E.Value -> Decoder a -> (Result String a -> msg) -> Cmd msg
+rpc method body decoder toMsg =
+    Http.request
+        { method = "POST"
+        , headers = []
+        , url = "/rpc/" ++ method
+        , body = Http.jsonBody body
+        , expect = expect toMsg decoder
+        , timeout = Just 20000
+        , tracker = Nothing
+        }
+
+
+expect : (Result String a -> msg) -> Decoder a -> Http.Expect msg
+expect toMsg decoder =
+    Http.expectStringResponse toMsg <|
+        \response ->
+            case response of
+                Http.GoodStatus_ _ body ->
+                    D.decodeString decoder body |> Result.mapError (\_ -> "The server sent something unexpected. Reload the page.")
+
+                Http.BadStatus_ _ body ->
+                    Err (D.decodeString (D.field "error" D.string) body |> Result.withDefault "Something went wrong. Try again.")
+
+                Http.Timeout_ ->
+                    Err "That took too long. Check your connection."
+
+                Http.NetworkError_ ->
+                    Err "You're offline. Check your connection."
+
+                Http.BadUrl_ _ ->
+                    Err "Something went wrong."
+
+
+errorText : String -> String
+errorText =
+    identity
+
+
+playerField : Decoder Player
+playerField =
+    D.field "player" playerDecoder
+
+
+me : (Result String Me -> msg) -> Cmd msg
+me =
+    rpc "me" (E.object []) (D.map2 Me playerField (D.field "games" (D.list summaryDecoder)))
+
+
+setName : String -> (Result String Player -> msg) -> Cmd msg
+setName name =
+    rpc "setName" (E.object [ ( "name", E.string name ) ]) playerField
+
+
+createGame : { clock : String, color : String } -> (Result String String -> msg) -> Cmd msg
+createGame { clock, color } =
+    rpc "createGame" (E.object [ ( "clock", E.string clock ), ( "color", E.string color ) ]) (D.field "id" D.string)
+
+
+credentials : String -> String -> E.Value
+credentials email password =
+    E.object [ ( "email", E.string email ), ( "password", E.string password ) ]
+
+
+claim : String -> String -> (Result String Player -> msg) -> Cmd msg
+claim email password =
+    rpc "claim" (credentials email password) playerField
+
+
+signIn : String -> String -> (Result String Player -> msg) -> Cmd msg
+signIn email password =
+    rpc "signIn" (credentials email password) playerField
+
+
+signOut : (Result String Player -> msg) -> Cmd msg
+signOut =
+    rpc "signOut" (E.object []) playerField

@@ -1,0 +1,48 @@
+[package]
+name = "cheese"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "ws"] }
+bcrypt = "0.17"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+cozy-chess = "0.3.4"
+futures-util = "0.3.34"
+getrandom = "0.3"
+r2d2 = "0.8"
+r2d2_sqlite = "0.31"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.30.0"
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+
+# Builds fast over runs fast: a chess server is mostly idle, and every
+# deploy waits on this build.
+[profile.release]
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Password hashing is the one hot loop: keep it fast even in quick builds.
+[profile.release.package.blowfish]
+opt-level = 3
+[profile.dev.package.blowfish]
+opt-level = 3

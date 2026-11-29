@@ -1,0 +1,6 @@
+/target/
+/data/
+/frontend/dist/
+/frontend/elm-stuff/
+*.db
+*.db-*

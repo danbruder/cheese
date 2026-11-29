@@ -1,0 +1,2394 @@
+port module Main exposing (main)
+
+import Api exposing (Game, Status(..))
+import Browser
+import Browser.Events
+import Browser.Navigation as Nav
+import Chess
+import Html exposing (..)
+import Html.Attributes as A exposing (class, classList)
+import Html.Events as E
+import Html.Keyed as Keyed
+import Json.Decode as D
+import Json.Encode as JE
+import Process
+import Task
+import Time
+import Url exposing (Url)
+import Url.Parser as P exposing ((</>))
+
+
+
+-- PORTS
+
+
+port wsOpen : String -> Cmd msg
+
+
+port wsClose : () -> Cmd msg
+
+
+port wsSend : JE.Value -> Cmd msg
+
+
+port wsMessage : (D.Value -> msg) -> Sub msg
+
+
+port wsStatus : (Bool -> msg) -> Sub msg
+
+
+port copyText : String -> Cmd msg
+
+
+port shareLink : { title : String, url : String } -> Cmd msg
+
+
+port sound : String -> Cmd msg
+
+
+port checkVersion : () -> Cmd msg
+
+
+main : Program Flags Model Msg
+main =
+    Browser.application
+        { init = init
+        , update = update
+        , view = view
+        , subscriptions = subscriptions
+        , onUrlRequest = LinkClicked
+        , onUrlChange = UrlChanged
+        }
+
+
+
+-- MODEL
+
+
+type alias Flags =
+    { origin : String }
+
+
+type Route
+    = Home
+    | Play String
+    | Account
+    | NotFound
+
+
+route : Url -> Route
+route url =
+    P.parse
+        (P.oneOf
+            [ P.map Home P.top
+            , P.map Play (P.s "g" </> P.string)
+            , P.map Account (P.s "account")
+            ]
+        )
+        url
+        |> Maybe.withDefault NotFound
+
+
+type alias Model =
+    { key : Nav.Key
+    , origin : String
+    , route : Route
+    , now : Int
+    , me : Maybe Api.Me
+    , loadError : Maybe String
+    , nameDraft : String
+    , editingName : Bool
+    , clock : String
+    , color : String
+    , creating : Bool
+    , play : Maybe PlayState
+    , account : AccountForm
+    , toast : Maybe ( Int, String )
+    , toastSeq : Int
+    }
+
+
+type alias AccountForm =
+    { mode : AccountMode
+    , email : String
+    , password : String
+    , busy : Bool
+    , error : Maybe String
+    , done : Maybe String
+    }
+
+
+type AccountMode
+    = Claiming
+    | SigningIn
+
+
+type alias Drag =
+    { from : Int
+    , x : Float
+    , y : Float
+    , moved : Bool
+    }
+
+
+type alias PlayState =
+    { id : String
+    , game : Maybe Game
+    , receivedAt : Int
+    , connected : Bool
+    , selected : Maybe Int
+    , drag : Maybe Drag
+    , promotion : Maybe ( Int, Int )
+    , flip : Bool
+    , viewing : Maybe Int
+    , optimistic : Maybe String
+    , sent : Maybe ( String, Bool )
+    , animate : Bool
+    , confirmResign : Bool
+    , copied : Bool
+    , overlayClosed : Bool
+    , joinName : String
+    , joining : Bool
+    }
+
+
+newPlay : String -> String -> PlayState
+newPlay id name =
+    { id = id
+    , game = Nothing
+    , receivedAt = 0
+    , connected = False
+    , selected = Nothing
+    , drag = Nothing
+    , promotion = Nothing
+    , flip = False
+    , viewing = Nothing
+    , optimistic = Nothing
+    , sent = Nothing
+    , animate = False
+    , confirmResign = False
+    , copied = False
+    , overlayClosed = False
+    , joinName = name
+    , joining = False
+    }
+
+
+emptyAccount : AccountForm
+emptyAccount =
+    { mode = Claiming, email = "", password = "", busy = False, error = Nothing, done = Nothing }
+
+
+init : Flags -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init flags url key =
+    let
+        model =
+            { key = key
+            , origin = flags.origin
+            , route = Home
+            , now = 0
+            , me = Nothing
+            , loadError = Nothing
+            , nameDraft = ""
+            , editingName = False
+            , clock = "5+0"
+            , color = "random"
+            , creating = False
+            , play = Nothing
+            , account = emptyAccount
+            , toast = Nothing
+            , toastSeq = 0
+            }
+
+        ( m, cmd ) =
+            enter (route url) model
+    in
+    ( m, Cmd.batch [ cmd, Api.me GotMe, Task.perform Tick Time.now ] )
+
+
+{-| Switching pages opens or closes the game socket.
+-}
+enter : Route -> Model -> ( Model, Cmd Msg )
+enter r model =
+    let
+        closing =
+            case ( model.play, r ) of
+                ( Just p, Play id ) ->
+                    p.id /= id
+
+                ( Just _, _ ) ->
+                    True
+
+                _ ->
+                    False
+
+        name =
+            model.me |> Maybe.map (.player >> .name) |> Maybe.withDefault ""
+    in
+    case r of
+        Play id ->
+            if Maybe.map .id model.play == Just id then
+                ( { model | route = r }, Cmd.none )
+
+            else
+                ( { model | route = r, play = Just (newPlay id name) }
+                , Cmd.batch [ wsOpen id ]
+                )
+
+        _ ->
+            ( { model | route = r, play = Nothing, account = emptyAccount }
+            , Cmd.batch
+                [ if closing then
+                    wsClose ()
+
+                  else
+                    Cmd.none
+                , if closing then
+                    Api.me GotMe
+
+                  else
+                    Cmd.none
+                ]
+            )
+
+
+
+-- UPDATE
+
+
+type alias Point =
+    { x : Float, y : Float }
+
+
+type Msg
+    = LinkClicked Browser.UrlRequest
+    | UrlChanged Url
+    | Tick Time.Posix
+    | GotMe (Result String Api.Me)
+    | EditName
+    | NameInput String
+    | SaveName
+    | NameSaved (Result String Api.Player)
+    | PickClock String
+    | PickColor String
+    | Create
+    | Created (Result String String)
+    | WsMessage D.Value
+    | GotGame Game Time.Posix
+    | WsStatus Bool
+    | PointerDown Point
+    | PointerMove Point
+    | PointerUp Point
+    | Promote Char
+    | CancelPromotion
+    | Send String
+    | Resign
+    | Flip
+    | ViewPly (Maybe Int)
+    | Step Int
+    | KeyDown String
+    | Copy
+    | Share
+    | Uncopy
+    | CloseOverlay
+    | JoinNameInput String
+    | Join
+    | JoinNameSaved (Result String Api.Player)
+    | AccountMode AccountMode
+    | EmailInput String
+    | PasswordInput String
+    | SubmitAccount
+    | AccountDone (Result String Api.Player)
+    | SignOut
+    | SignedOut (Result String Api.Player)
+    | DismissToast Int
+
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    case msg of
+        LinkClicked (Browser.Internal url) ->
+            ( model, Nav.pushUrl model.key (Url.toString url) )
+
+        LinkClicked (Browser.External href) ->
+            ( model, Nav.load href )
+
+        UrlChanged url ->
+            enter (route url) model
+
+        Tick t ->
+            ( { model | now = Time.posixToMillis t }, Cmd.none )
+
+        GotMe (Ok me) ->
+            let
+                play =
+                    model.play
+                        |> Maybe.map
+                            (\p ->
+                                if p.joinName == "" then
+                                    { p | joinName = me.player.name }
+
+                                else
+                                    p
+                            )
+            in
+            ( { model | me = Just me, loadError = Nothing, play = play }, Cmd.none )
+
+        GotMe (Err e) ->
+            ( { model | loadError = Just e }, Cmd.none )
+
+        EditName ->
+            ( { model | editingName = True, nameDraft = myName model }, Cmd.none )
+
+        NameInput s ->
+            ( { model | nameDraft = s }, Cmd.none )
+
+        SaveName ->
+            if String.trim model.nameDraft == myName model then
+                ( { model | editingName = False }, Cmd.none )
+
+            else
+                ( model, Api.setName model.nameDraft NameSaved )
+
+        NameSaved (Ok p) ->
+            ( setPlayer p { model | editingName = False }, Cmd.none )
+
+        NameSaved (Err e) ->
+            toast e model
+
+        PickClock c ->
+            ( { model | clock = c }, Cmd.none )
+
+        PickColor c ->
+            ( { model | color = c }, Cmd.none )
+
+        Create ->
+            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color } Created )
+
+        Created (Ok id) ->
+            ( { model | creating = False }, Nav.pushUrl model.key ("/g/" ++ id) )
+
+        Created (Err e) ->
+            toast e { model | creating = False }
+
+        WsMessage v ->
+            case D.decodeValue Api.serverMsgDecoder v of
+                Ok (Api.State g) ->
+                    ( model, Task.perform (GotGame g) Time.now )
+
+                Ok (Api.Problem p) ->
+                    let
+                        cleared =
+                            mapPlay (\s -> { s | optimistic = Nothing, sent = Nothing, joining = False }) model
+                    in
+                    toast p cleared
+
+                Err _ ->
+                    ( model, checkVersion () )
+
+        GotGame g t ->
+            case model.play of
+                Just p ->
+                    if p.id /= g.id then
+                        ( model, Cmd.none )
+
+                    else
+                        receive g (Time.posixToMillis t) p { model | now = Time.posixToMillis t }
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        WsStatus up ->
+            ( mapPlay (\p -> { p | connected = up }) model, Cmd.none )
+
+        PointerDown pt ->
+            withPlay model (pointerDown pt)
+
+        PointerMove pt ->
+            ( mapPlay
+                (\p ->
+                    case p.drag of
+                        Just d ->
+                            let
+                                far =
+                                    d.moved || abs (pt.x - d.x) + abs (pt.y - d.y) > 0.03
+                            in
+                            { p | drag = Just { d | x = pt.x, y = pt.y, moved = far } }
+
+                        Nothing ->
+                            p
+                )
+                model
+            , Cmd.none
+            )
+
+        PointerUp pt ->
+            withPlay model (pointerUp pt)
+
+        Promote c ->
+            withPlay model
+                (\p g ->
+                    case p.promotion of
+                        Just ( from, to ) ->
+                            sendMove (Chess.squareName from ++ Chess.squareName to ++ String.fromChar c) False { p | promotion = Nothing } g
+
+                        Nothing ->
+                            ( p, Cmd.none )
+                )
+
+        CancelPromotion ->
+            ( mapPlay (\p -> { p | promotion = Nothing, selected = Nothing }) model, Cmd.none )
+
+        Send kind ->
+            ( mapPlay (\p -> { p | confirmResign = False }) model, action kind )
+
+        Resign ->
+            case model.play of
+                Just p ->
+                    if p.confirmResign then
+                        ( mapPlay (\s -> { s | confirmResign = False }) model, action "resign" )
+
+                    else
+                        ( mapPlay (\s -> { s | confirmResign = True }) model, Cmd.none )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        Flip ->
+            ( mapPlay (\p -> { p | flip = not p.flip }) model, Cmd.none )
+
+        ViewPly ply ->
+            ( mapPlay (\p -> { p | viewing = normalizeView p ply, selected = Nothing, animate = False }) model, Cmd.none )
+
+        Step d ->
+            ( mapPlay (step d) model, Cmd.none )
+
+        KeyDown k ->
+            case k of
+                "ArrowLeft" ->
+                    ( mapPlay (step -1) model, Cmd.none )
+
+                "ArrowRight" ->
+                    ( mapPlay (step 1) model, Cmd.none )
+
+                "ArrowUp" ->
+                    ( mapPlay (\p -> { p | viewing = normalizeView p (Just 0) }) model, Cmd.none )
+
+                "ArrowDown" ->
+                    ( mapPlay (\p -> { p | viewing = Nothing }) model, Cmd.none )
+
+                "Escape" ->
+                    ( mapPlay (\p -> { p | selected = Nothing, promotion = Nothing, confirmResign = False }) model, Cmd.none )
+
+                "f" ->
+                    ( mapPlay (\p -> { p | flip = not p.flip }) model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        Copy ->
+            ( mapPlay (\p -> { p | copied = True }) model
+            , Cmd.batch [ copyText (gameUrl model), Task.perform (\_ -> Uncopy) (Process.sleep 1800) ]
+            )
+
+        Share ->
+            ( model, shareLink { title = "Play chess with me", url = gameUrl model } )
+
+        Uncopy ->
+            ( mapPlay (\p -> { p | copied = False }) model, Cmd.none )
+
+        CloseOverlay ->
+            ( mapPlay (\p -> { p | overlayClosed = True }) model, Cmd.none )
+
+        JoinNameInput s ->
+            ( mapPlay (\p -> { p | joinName = s }) model, Cmd.none )
+
+        Join ->
+            case model.play of
+                Just p ->
+                    if String.trim p.joinName == myName model || String.trim p.joinName == "" then
+                        ( mapPlay (\s -> { s | joining = True }) model, action "join" )
+
+                    else
+                        ( mapPlay (\s -> { s | joining = True }) model, Api.setName p.joinName JoinNameSaved )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        JoinNameSaved (Ok player) ->
+            ( setPlayer player model, action "join" )
+
+        JoinNameSaved (Err e) ->
+            toast e (mapPlay (\s -> { s | joining = False }) model)
+
+        AccountMode m ->
+            let
+                a =
+                    model.account
+            in
+            ( { model | account = { a | mode = m, error = Nothing } }, Cmd.none )
+
+        EmailInput s ->
+            let
+                a =
+                    model.account
+            in
+            ( { model | account = { a | email = s } }, Cmd.none )
+
+        PasswordInput s ->
+            let
+                a =
+                    model.account
+            in
+            ( { model | account = { a | password = s } }, Cmd.none )
+
+        SubmitAccount ->
+            let
+                a =
+                    model.account
+
+                call =
+                    case a.mode of
+                        Claiming ->
+                            Api.claim
+
+                        SigningIn ->
+                            Api.signIn
+            in
+            ( { model | account = { a | busy = True, error = Nothing } }, call a.email a.password AccountDone )
+
+        AccountDone (Ok p) ->
+            let
+                a =
+                    model.account
+
+                done =
+                    case a.mode of
+                        Claiming ->
+                            "Saved. Sign in with " ++ Maybe.withDefault "your email" p.email ++ " on any device to pick up your games."
+
+                        SigningIn ->
+                            "Welcome back, " ++ p.name ++ ". Your games from this browser are in your account now."
+            in
+            ( setPlayer p { model | account = { a | busy = False, password = "", done = Just done } }, Api.me GotMe )
+
+        AccountDone (Err e) ->
+            let
+                a =
+                    model.account
+            in
+            ( { model | account = { a | busy = False, error = Just e } }, Cmd.none )
+
+        SignOut ->
+            ( model, Api.signOut SignedOut )
+
+        SignedOut (Ok _) ->
+            ( { model | account = emptyAccount }, Cmd.batch [ Api.me GotMe, Nav.pushUrl model.key "/" ] )
+
+        SignedOut (Err e) ->
+            toast e model
+
+        DismissToast n ->
+            if Maybe.map Tuple.first model.toast == Just n then
+                ( { model | toast = Nothing }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
+
+
+myName : Model -> String
+myName model =
+    model.me |> Maybe.map (.player >> .name) |> Maybe.withDefault ""
+
+
+setPlayer : Api.Player -> Model -> Model
+setPlayer p model =
+    { model | me = Maybe.map (\m -> { m | player = p }) model.me }
+
+
+toast : String -> Model -> ( Model, Cmd Msg )
+toast text model =
+    let
+        n =
+            model.toastSeq + 1
+    in
+    ( { model | toast = Just ( n, text ), toastSeq = n }
+    , Task.perform (\_ -> DismissToast n) (Process.sleep 3500)
+    )
+
+
+gameUrl : Model -> String
+gameUrl model =
+    model.origin ++ "/g/" ++ (model.play |> Maybe.map .id |> Maybe.withDefault "")
+
+
+mapPlay : (PlayState -> PlayState) -> Model -> Model
+mapPlay f model =
+    { model | play = Maybe.map f model.play }
+
+
+withPlay : Model -> (PlayState -> Game -> ( PlayState, Cmd Msg )) -> ( Model, Cmd Msg )
+withPlay model f =
+    case model.play of
+        Just p ->
+            case p.game of
+                Just g ->
+                    let
+                        ( p2, cmd ) =
+                            f p g
+                    in
+                    ( { model | play = Just p2 }, cmd )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        Nothing ->
+            ( model, Cmd.none )
+
+
+action : String -> Cmd Msg
+action kind =
+    wsSend (JE.object [ ( "type", JE.string kind ) ])
+
+
+normalizeView : PlayState -> Maybe Int -> Maybe Int
+normalizeView p ply =
+    let
+        last =
+            p.game |> Maybe.map (.moves >> List.length) |> Maybe.withDefault 0
+    in
+    case ply of
+        Just n ->
+            if n >= last then
+                Nothing
+
+            else
+                Just (max 0 n)
+
+        Nothing ->
+            Nothing
+
+
+step : Int -> PlayState -> PlayState
+step d p =
+    let
+        last =
+            p.game |> Maybe.map (.moves >> List.length) |> Maybe.withDefault 0
+
+        current =
+            Maybe.withDefault last p.viewing
+    in
+    { p | viewing = normalizeView p (Just (current + d)), selected = Nothing, animate = d == 1 }
+
+
+{-| A new snapshot from the server: play the right sound, follow a
+rematch, and drop whatever we drew ahead of the server.
+-}
+receive : Game -> Int -> PlayState -> Model -> ( Model, Cmd Msg )
+receive g at p model =
+    let
+        prev =
+            p.game
+
+        prevMoves =
+            prev |> Maybe.map (.moves >> List.length) |> Maybe.withDefault -1
+
+        newMoves =
+            List.length g.moves
+
+        lastUci =
+            List.head (List.reverse g.moves)
+
+        mine =
+            case ( p.sent, lastUci ) of
+                ( Just ( uci, _ ), Just l ) ->
+                    uci == l
+
+                _ ->
+                    False
+
+        dropped =
+            case p.sent of
+                Just ( _, d ) ->
+                    mine && d
+
+                Nothing ->
+                    False
+
+        moved =
+            prev /= Nothing && newMoves > prevMoves
+
+        prevBoard =
+            prev |> Maybe.andThen (.boards >> List.reverse >> List.head) |> Maybe.withDefault ""
+
+        newBoard =
+            List.head (List.reverse g.boards) |> Maybe.withDefault ""
+
+        pieces b =
+            String.length (String.filter Char.isAlpha b)
+
+        moveSound =
+            if not moved || mine then
+                Cmd.none
+
+            else if g.check /= Nothing then
+                sound "check"
+
+            else if pieces newBoard < pieces prevBoard then
+                sound "capture"
+
+            else
+                sound "move"
+
+        statusSound =
+            case ( Maybe.map .status prev, g.status ) of
+                ( Just Waiting, Active ) ->
+                    sound "start"
+
+                ( Just Active, Over ) ->
+                    sound "end"
+
+                _ ->
+                    Cmd.none
+
+        follow =
+            case ( Maybe.andThen .rematchId prev, g.rematchId, g.you ) of
+                ( Nothing, Just id, Just _ ) ->
+                    if prev /= Nothing then
+                        Nav.pushUrl model.key ("/g/" ++ id)
+
+                    else
+                        Cmd.none
+
+                _ ->
+                    Cmd.none
+
+        stillSelected =
+            case p.selected of
+                Just sq ->
+                    if List.isEmpty (Chess.destinations g.legal sq) then
+                        Nothing
+
+                    else
+                        Just sq
+
+                Nothing ->
+                    Nothing
+
+        p2 =
+            { p
+                | game = Just g
+                , receivedAt = at
+                , optimistic = Nothing
+                , sent = Nothing
+                , animate = moved && not dropped
+                , selected = stillSelected
+                , joining = False
+                , overlayClosed = p.overlayClosed && g.status == Over
+                , viewing =
+                    if moved then
+                        Nothing
+
+                    else
+                        p.viewing
+                , confirmResign = p.confirmResign && g.status == Active
+            }
+
+        p3 =
+            if g.status == Over && Maybe.map .status prev == Just Active then
+                { p2 | overlayClosed = False }
+
+            else
+                p2
+    in
+    ( { model | play = Just p3 }, Cmd.batch [ moveSound, statusSound, follow ] )
+
+
+canMove : PlayState -> Game -> Bool
+canMove p g =
+    g.status == Active && g.you == Just g.turn && p.viewing == Nothing && p.optimistic == Nothing && p.promotion == Nothing
+
+
+blackBottom : PlayState -> Game -> Bool
+blackBottom p g =
+    (g.you == Just "black") /= p.flip
+
+
+toSquare : Bool -> Point -> Maybe Int
+toSquare flipped pt =
+    let
+        col =
+            floor (pt.x * 8)
+
+        row =
+            floor (pt.y * 8)
+    in
+    if col < 0 || col > 7 || row < 0 || row > 7 then
+        Nothing
+
+    else if flipped then
+        Just (row * 8 + (7 - col))
+
+    else
+        Just ((7 - row) * 8 + col)
+
+
+liveBoard : PlayState -> Game -> String
+liveBoard p g =
+    case p.optimistic of
+        Just b ->
+            b
+
+        Nothing ->
+            List.head (List.reverse g.boards) |> Maybe.withDefault ""
+
+
+mineAt : String -> Game -> Int -> Bool
+mineAt board g sq =
+    case Chess.pieceAt board sq of
+        Just c ->
+            Just (Chess.pieceColor c) == g.you
+
+        Nothing ->
+            False
+
+
+pointerDown : Point -> PlayState -> Game -> ( PlayState, Cmd Msg )
+pointerDown pt p g =
+    case toSquare (blackBottom p g) pt of
+        Nothing ->
+            ( p, Cmd.none )
+
+        Just sq ->
+            if not (canMove p g) then
+                ( { p | selected = Nothing }, Cmd.none )
+
+            else
+                let
+                    board =
+                        liveBoard p g
+
+                    targets =
+                        p.selected |> Maybe.map (Chess.destinations g.legal) |> Maybe.withDefault []
+                in
+                case p.selected of
+                    Just from ->
+                        if List.member sq targets then
+                            tryMove from sq False p g
+
+                        else if mineAt board g sq && sq /= from then
+                            ( { p | selected = Just sq, drag = Just (Drag sq pt.x pt.y False) }, Cmd.none )
+
+                        else if sq == from then
+                            ( { p | drag = Just (Drag sq pt.x pt.y False) }, Cmd.none )
+
+                        else
+                            ( { p | selected = Nothing }, Cmd.none )
+
+                    Nothing ->
+                        if mineAt board g sq then
+                            ( { p | selected = Just sq, drag = Just (Drag sq pt.x pt.y False) }, Cmd.none )
+
+                        else
+                            ( p, Cmd.none )
+
+
+pointerUp : Point -> PlayState -> Game -> ( PlayState, Cmd Msg )
+pointerUp pt p g =
+    case p.drag of
+        Just d ->
+            let
+                released =
+                    { p | drag = Nothing }
+            in
+            if not d.moved then
+                ( released, Cmd.none )
+
+            else
+                case toSquare (blackBottom p g) pt of
+                    Just sq ->
+                        if List.member sq (Chess.destinations g.legal d.from) then
+                            tryMove d.from sq True released g
+
+                        else
+                            ( released, Cmd.none )
+
+                    Nothing ->
+                        ( released, Cmd.none )
+
+        Nothing ->
+            ( p, Cmd.none )
+
+
+tryMove : Int -> Int -> Bool -> PlayState -> Game -> ( PlayState, Cmd Msg )
+tryMove from to dropped p g =
+    if Chess.isPromotion g.legal from to then
+        ( { p | promotion = Just ( from, to ), drag = Nothing }, Cmd.none )
+
+    else
+        sendMove (Chess.squareName from ++ Chess.squareName to) dropped p g
+
+
+sendMove : String -> Bool -> PlayState -> Game -> ( PlayState, Cmd Msg )
+sendMove uci dropped p g =
+    let
+        board =
+            liveBoard p g
+
+        after =
+            Chess.applyMove uci board
+
+        count b =
+            String.length (String.filter Char.isAlpha b)
+
+        s =
+            if count after < count board then
+                "capture"
+
+            else
+                "move"
+    in
+    ( { p | optimistic = Just after, sent = Just ( uci, dropped ), selected = Nothing, drag = Nothing, animate = not dropped }
+    , Cmd.batch [ wsSend (JE.object [ ( "type", JE.string "move" ), ( "uci", JE.string uci ) ]), sound s ]
+    )
+
+
+
+-- SUBSCRIPTIONS
+
+
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    let
+        ticking =
+            case model.play |> Maybe.andThen .game |> Maybe.andThen .clock of
+                Just c ->
+                    c.running /= Nothing
+
+                Nothing ->
+                    False
+    in
+    Sub.batch
+        [ wsMessage WsMessage
+        , wsStatus WsStatus
+        , if ticking then
+            Time.every 100 Tick
+
+          else
+            Sub.none
+        , case model.play of
+            Just _ ->
+                Browser.Events.onKeyDown (D.map KeyDown (keyIfNotTyping))
+
+            Nothing ->
+                Sub.none
+        ]
+
+
+keyIfNotTyping : D.Decoder String
+keyIfNotTyping =
+    D.map2 Tuple.pair (D.field "key" D.string) (D.at [ "target", "tagName" ] D.string)
+        |> D.andThen
+            (\( k, tag ) ->
+                if tag == "INPUT" || tag == "TEXTAREA" then
+                    D.fail "typing"
+
+                else
+                    D.succeed k
+            )
+
+
+
+-- VIEW
+
+
+view : Model -> Browser.Document Msg
+view model =
+    { title =
+        case model.route of
+            Play _ ->
+                gameTitle model
+
+            Account ->
+                "Your account · Cheese"
+
+            _ ->
+                "Cheese · chess with friends"
+    , body =
+        [ div [ class "app" ]
+            [ topbar model
+            , main_ [ class "main" ]
+                [ case model.route of
+                    Home ->
+                        viewHome model
+
+                    Play _ ->
+                        case model.play of
+                            Just p ->
+                                viewPlay model p
+
+                            Nothing ->
+                                text ""
+
+                    Account ->
+                        viewAccount model
+
+                    NotFound ->
+                        viewNotFound
+                ]
+            , viewToast model
+            ]
+        ]
+    }
+
+
+gameTitle : Model -> String
+gameTitle model =
+    case model.play |> Maybe.andThen .game of
+        Just g ->
+            if g.status == Active && g.you == Just g.turn then
+                "● Your move · Cheese"
+
+            else
+                seatName g.white "White" ++ " vs " ++ seatName g.black "Black" ++ " · Cheese"
+
+        Nothing ->
+            "Cheese"
+
+
+seatName : Maybe Api.Seat -> String -> String
+seatName seat fallback =
+    seat |> Maybe.map .name |> Maybe.withDefault fallback
+
+
+logo : Html msg
+logo =
+    a [ class "logo", A.href "/" ]
+        [ span [ class "logo-mark" ] [ img [ A.src "/assets/icon.svg", A.alt "" ] [] ]
+        , span [ class "logo-word" ] [ text "Cheese" ]
+        ]
+
+
+topbar : Model -> Html Msg
+topbar model =
+    header [ class "topbar" ]
+        [ logo
+        , case model.me of
+            Just me ->
+                div [ class "topbar-right" ]
+                    [ if me.player.claimed then
+                        text ""
+
+                      else
+                        a [ class "save-link", A.href "/account" ] [ text "Save your games" ]
+                    , a [ class "me-chip", A.href "/account", A.title "Your account" ]
+                        [ avatar me.player.name
+                        , span [ class "me-name" ] [ text me.player.name ]
+                        ]
+                    ]
+
+            Nothing ->
+                text ""
+        ]
+
+
+avatar : String -> Html msg
+avatar name =
+    let
+        hue =
+            String.foldl (\c h -> modBy 360 (h * 31 + Char.toCode c)) 17 name
+
+        initial =
+            String.left 1 (String.trim name) |> String.toUpper
+    in
+    span [ class "avatar", A.style "--hue" (String.fromInt hue) ] [ text initial ]
+
+
+viewToast : Model -> Html Msg
+viewToast model =
+    case model.toast of
+        Just ( n, t ) ->
+            div [ class "toast", A.attribute "role" "status", E.onClick (DismissToast n) ] [ text t ]
+
+        Nothing ->
+            text ""
+
+
+viewNotFound : Html Msg
+viewNotFound =
+    section [ class "empty-page rise" ]
+        [ h1 [] [ text "Nothing here" ]
+        , p [] [ text "That page doesn't exist. Maybe the link got cut off?" ]
+        , a [ class "btn btn-primary", A.href "/" ] [ text "Go home" ]
+        ]
+
+
+
+-- HOME
+
+
+clockChoices : List ( String, List String )
+clockChoices =
+    [ ( "Bullet", [ "1+0", "2+1" ] )
+    , ( "Blitz", [ "3+0", "3+2", "5+0" ] )
+    , ( "Rapid", [ "10+0", "15+10" ] )
+    , ( "Slow", [ "30+0", "none" ] )
+    ]
+
+
+clockLabel : String -> String
+clockLabel c =
+    case String.split "+" c of
+        [ m, "0" ] ->
+            m ++ " min"
+
+        [ m, i ] ->
+            m ++ " | " ++ i
+
+        _ ->
+            "No clock"
+
+
+tcLabel : Int -> Int -> String
+tcLabel base inc =
+    let
+        mins =
+            if base < 60000 then
+                String.fromFloat (toFloat base / 60000)
+
+            else
+                String.fromInt (base // 60000)
+    in
+    if inc == 0 then
+        mins ++ " min"
+
+    else
+        mins ++ " | " ++ String.fromInt (inc // 1000)
+
+
+viewHome : Model -> Html Msg
+viewHome model =
+    div [ class "home" ]
+        [ section [ class "hero" ]
+            [ div [ class "hero-copy rise" ]
+                [ p [ class "eyebrow" ] [ text "Chess with friends" ]
+                , h1 [] [ text "Send a link.", br [] [], em [] [ text "Play a game." ] ]
+                , p [ class "lede" ] [ text "Make a game, share the link, and you're playing. No sign up, no downloads. Your games are kept for you." ]
+                , viewNameRow model
+                ]
+            , viewNewGame model
+            ]
+        , viewGames model
+        ]
+
+
+viewNameRow : Model -> Html Msg
+viewNameRow model =
+    case model.me of
+        Nothing ->
+            div [ class "name-row skeleton" ] []
+
+        Just me ->
+            if model.editingName then
+                Html.form [ class "name-row editing", E.onSubmit SaveName ]
+                    [ avatar model.nameDraft
+                    , input
+                        [ A.value model.nameDraft
+                        , E.onInput NameInput
+                        , A.maxlength 24
+                        , A.autofocus True
+                        , A.id "name-input"
+                        , A.attribute "aria-label" "Your name"
+                        , E.onBlur SaveName
+                        ]
+                        []
+                    , button [ class "btn btn-small btn-primary", A.type_ "submit" ] [ text "Save" ]
+                    ]
+
+            else
+                button [ class "name-row", E.onClick EditName ]
+                    [ avatar me.player.name
+                    , span [ class "name-label" ] [ span [ class "muted" ] [ text "Playing as " ], strong [] [ text me.player.name ] ]
+                    , span [ class "edit-hint" ] [ pencil, text "Change" ]
+                    ]
+
+
+viewNewGame : Model -> Html Msg
+viewNewGame model =
+    section [ class "card new-game rise rise-2" ]
+        [ h2 [] [ text "New game" ]
+        , div [ class "tc-groups" ]
+            (clockChoices
+                |> List.map
+                    (\( group, choices ) ->
+                        div [ class "tc-group" ]
+                            [ span [ class "tc-group-name" ] [ text group ]
+                            , div [ class "tc-row" ]
+                                (choices
+                                    |> List.map
+                                        (\c ->
+                                            button
+                                                [ classList [ ( "tc", True ), ( "on", model.clock == c ) ]
+                                                , E.onClick (PickClock c)
+                                                , A.attribute "aria-pressed"
+                                                    (if model.clock == c then
+                                                        "true"
+
+                                                     else
+                                                        "false"
+                                                    )
+                                                ]
+                                                [ text (clockLabel c) ]
+                                        )
+                                )
+                            ]
+                    )
+            )
+        , div [ class "color-pick" ]
+            [ span [ class "tc-group-name" ] [ text "Play as" ]
+            , div [ class "color-row" ]
+                ([ ( "white", "White", "wK" ), ( "random", "Random", "" ), ( "black", "Black", "bK" ) ]
+                    |> List.map
+                        (\( v, label, piece ) ->
+                            button [ classList [ ( "color-btn", True ), ( "on", model.color == v ) ], E.onClick (PickColor v), A.title label ]
+                                [ if piece == "" then
+                                    span [ class "half-king" ] [ img [ A.src "/assets/pieces/wK.svg", A.alt "" ] [], img [ A.src "/assets/pieces/bK.svg", A.alt "" ] [] ]
+
+                                  else
+                                    img [ A.src ("/assets/pieces/" ++ piece ++ ".svg"), A.alt "" ] []
+                                , span [] [ text label ]
+                                ]
+                        )
+                )
+            ]
+        , button [ class "btn btn-primary btn-big", E.onClick Create, A.disabled (model.creating || model.me == Nothing) ]
+            [ if model.creating then
+                text "Setting up the board…"
+
+              else
+                text "Create game & get link"
+            ]
+        ]
+
+
+viewGames : Model -> Html Msg
+viewGames model =
+    case model.me of
+        Nothing ->
+            case model.loadError of
+                Just e ->
+                    p [ class "muted center" ] [ text e ]
+
+                Nothing ->
+                    text ""
+
+        Just me ->
+            if List.isEmpty me.games then
+                section [ class "games rise rise-3" ]
+                    [ h2 [] [ text "Your games" ]
+                    , div [ class "games-empty" ] [ text "Your games will show up here. Make one above and send the link to a friend." ]
+                    ]
+
+            else
+                section [ class "games rise rise-3" ]
+                    [ div [ class "games-head" ]
+                        [ h2 [] [ text "Your games" ]
+                        , span [ class "muted" ] [ text (String.fromInt (List.length me.games) ++ " games") ]
+                        ]
+                    , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary i g )) me.games)
+                    ]
+
+
+viewSummary : Int -> Api.Summary -> Html Msg
+viewSummary i g =
+    let
+        ( opponent, opponentLabel ) =
+            if g.you == "white" then
+                ( g.black, "Black" )
+
+            else
+                ( g.white, "White" )
+
+        ( badge, badgeClass ) =
+            summaryBadge g
+    in
+    a [ class "game-card", A.href ("/g/" ++ g.id), A.style "--i" (String.fromInt (min i 12)) ]
+        [ miniBoard g.board (g.you == "black")
+        , div [ class "game-card-body" ]
+            [ div [ class "game-card-top" ]
+                [ span [ class ("badge " ++ badgeClass) ] [ text badge ]
+                , span [ class "muted small" ]
+                    [ text
+                        (case g.clock of
+                            Just ( b, inc ) ->
+                                tcLabel b inc
+
+                            Nothing ->
+                                "No clock"
+                        )
+                    ]
+                ]
+            , div [ class "game-card-vs" ]
+                [ span [ class "muted" ] [ text "vs " ]
+                , strong [] [ text (Maybe.withDefault ("Open seat (" ++ opponentLabel ++ ")") opponent) ]
+                ]
+            , div [ class "muted small" ]
+                [ text
+                    (if g.plies == 0 then
+                        "No moves yet"
+
+                     else
+                        String.fromInt ((g.plies + 1) // 2) ++ " moves"
+                    )
+                ]
+            ]
+        ]
+
+
+summaryBadge : Api.Summary -> ( String, String )
+summaryBadge g =
+    case g.status of
+        Waiting ->
+            ( "Waiting", "badge-wait" )
+
+        Active ->
+            if g.turn == g.you then
+                ( "Your move", "badge-turn" )
+
+            else
+                ( "Their move", "badge-live" )
+
+        Over ->
+            case g.result of
+                Just "1/2-1/2" ->
+                    ( "Draw", "badge-draw" )
+
+                Just "1-0" ->
+                    if g.you == "white" then
+                        ( "Won", "badge-won" )
+
+                    else
+                        ( "Lost", "badge-lost" )
+
+                Just "0-1" ->
+                    if g.you == "black" then
+                        ( "Won", "badge-won" )
+
+                    else
+                        ( "Lost", "badge-lost" )
+
+                _ ->
+                    ( "Ended", "badge-draw" )
+
+
+miniBoard : String -> Bool -> Html msg
+miniBoard board flipped =
+    let
+        squares =
+            List.range 0 63
+                |> List.map
+                    (\i ->
+                        let
+                            row =
+                                i // 8
+
+                            col =
+                                modBy 8 i
+
+                            sq =
+                                if flipped then
+                                    row * 8 + (7 - col)
+
+                                else
+                                    (7 - row) * 8 + col
+
+                            light =
+                                modBy 2 (Chess.fileOf sq + Chess.rankOf sq) == 1
+                        in
+                        div [ classList [ ( "mini-sq", True ), ( "light", light ) ] ]
+                            [ case Chess.pieceAt board sq of
+                                Just c ->
+                                    img [ A.src ("/assets/pieces/" ++ Chess.pieceFile c ++ ".svg"), A.alt "" ] []
+
+                                Nothing ->
+                                    text ""
+                            ]
+                    )
+    in
+    div [ class "mini-board", A.attribute "aria-hidden" "true" ] squares
+
+
+pencil : Html msg
+pencil =
+    span [ class "icon" ] [ text "✎" ]
+
+
+
+-- PLAY
+
+
+viewPlay : Model -> PlayState -> Html Msg
+viewPlay model p =
+    case p.game of
+        Nothing ->
+            div [ class "play loading" ]
+                [ div [ class "board-col" ] [ div [ class "board-frame" ] [ div [ class "board skeleton-board" ] [] ] ]
+                ]
+
+        Just g ->
+            let
+                bottomBlack =
+                    blackBottom p g
+
+                ( topSide, bottomSide ) =
+                    if bottomBlack then
+                        ( "white", "black" )
+
+                    else
+                        ( "black", "white" )
+
+                board =
+                    shownBoard p g
+
+                caps =
+                    Chess.captures board
+            in
+            div [ class "play" ]
+                [ div [ class "board-col" ]
+                    [ playerBar model p g topSide caps
+                    , div [ class "board-frame" ]
+                        [ viewBoard p g board bottomBlack
+                        , viewOverlay model p g
+                        , if p.connected then
+                            text ""
+
+                          else
+                            div [ class "reconnecting" ] [ span [ class "spinner" ] [], text "Reconnecting…" ]
+                        ]
+                    , playerBar model p g bottomSide caps
+                    ]
+                , viewPanel model p g
+                ]
+
+
+shownBoard : PlayState -> Game -> String
+shownBoard p g =
+    case p.viewing of
+        Just n ->
+            g.boards |> List.drop n |> List.head |> Maybe.withDefault ""
+
+        Nothing ->
+            liveBoard p g
+
+
+seatOf : Game -> String -> Maybe Api.Seat
+seatOf g side =
+    if side == "white" then
+        g.white
+
+    else
+        g.black
+
+
+remaining : Model -> PlayState -> Api.Clock -> String -> Int
+remaining model p c side =
+    let
+        base =
+            if side == "white" then
+                c.white
+
+            else
+                c.black
+
+        sentPending =
+            p.optimistic /= Nothing
+    in
+    if c.running == Just side && not sentPending then
+        base - max 0 (model.now - p.receivedAt)
+
+    else
+        base
+
+
+playerBar : Model -> PlayState -> Game -> String -> Chess.Captures -> Html Msg
+playerBar model p g side caps =
+    let
+        seat =
+            seatOf g side
+
+        taken =
+            if side == "white" then
+                caps.byWhite
+
+            else
+                caps.byBlack
+
+        lead =
+            if side == "white" then
+                caps.advantage
+
+            else
+                -caps.advantage
+
+        isTurn =
+            g.status == Active && g.turn == side
+
+        you =
+            g.you == Just side
+    in
+    div [ classList [ ( "player-bar", True ), ( "turn", isTurn ) ] ]
+        [ case seat of
+            Just s ->
+                div [ class "player-id" ]
+                    [ span [ class "avatar-wrap" ]
+                        [ avatar s.name
+                        , span [ classList [ ( "presence", True ), ( "on", s.online ) ], A.title (if s.online then "Here now" else "Away") ] []
+                        ]
+                    , div [ class "player-text" ]
+                        [ div [ class "player-name" ]
+                            [ text s.name
+                            , if you then
+                                span [ class "you-tag" ] [ text "you" ]
+
+                              else
+                                text ""
+                            ]
+                        , div [ class "captured" ]
+                            (List.map (\c -> img [ class "cap", A.src ("/assets/pieces/" ++ Chess.pieceFile c ++ ".svg"), A.alt "" ] []) taken
+                                ++ [ if lead > 0 then
+                                        span [ class "lead" ] [ text ("+" ++ String.fromInt lead) ]
+
+                                     else
+                                        text ""
+                                   ]
+                            )
+                        ]
+                    ]
+
+            Nothing ->
+                div [ class "player-id empty" ]
+                    [ span [ class "avatar avatar-empty" ] [ text "?" ]
+                    , div [ class "player-text" ] [ div [ class "player-name muted" ] [ text "Open seat" ], div [ class "captured" ] [] ]
+                    ]
+        , case g.clock of
+            Just c ->
+                let
+                    ms =
+                        remaining model p c side
+
+                    running =
+                        c.running == Just side
+                in
+                div
+                    [ classList
+                        [ ( "clock", True )
+                        , ( "running", running )
+                        , ( "low", ms < 20000 && g.status == Active )
+                        , ( "flagged", ms <= 0 )
+                        ]
+                    ]
+                    [ text (Chess.formatClock ms) ]
+
+            Nothing ->
+                text ""
+        ]
+
+
+viewBoard : PlayState -> Game -> String -> Bool -> Html Msg
+viewBoard p g board flipped =
+    let
+        live =
+            p.viewing == Nothing
+
+        lastMove =
+            if live then
+                case p.sent of
+                    Just ( uci, _ ) ->
+                        Maybe.map2 Tuple.pair (Chess.squareFromName (String.left 2 uci)) (Chess.squareFromName (String.slice 2 4 uci))
+
+                    Nothing ->
+                        g.lastMove |> Maybe.andThen (\( a, b ) -> Maybe.map2 Tuple.pair (Chess.squareFromName a) (Chess.squareFromName b))
+
+            else
+                p.viewing
+                    |> Maybe.andThen (\n -> List.drop (n - 1) g.moves |> List.head)
+                    |> Maybe.andThen
+                        (\uci ->
+                            if p.viewing == Just 0 then
+                                Nothing
+
+                            else
+                                Maybe.map2 Tuple.pair (Chess.squareFromName (String.left 2 uci)) (Chess.squareFromName (String.slice 2 4 uci))
+                        )
+
+        targets =
+            case ( live, p.selected ) of
+                ( True, Just sq ) ->
+                    if canMove p g then
+                        Chess.destinations g.legal sq
+
+                    else
+                        []
+
+                _ ->
+                    []
+
+        checkSq =
+            if live && p.optimistic == Nothing then
+                g.check |> Maybe.andThen Chess.squareFromName
+
+            else
+                Nothing
+
+        pos sq =
+            if flipped then
+                ( 7 - Chess.fileOf sq, Chess.rankOf sq )
+
+            else
+                ( Chess.fileOf sq, 7 - Chess.rankOf sq )
+
+        hoverSq =
+            p.drag
+                |> Maybe.andThen
+                    (\d ->
+                        if d.moved then
+                            toSquare flipped { x = d.x, y = d.y }
+
+                        else
+                            Nothing
+                    )
+
+        squareLayer =
+            List.range 0 63
+                |> List.map
+                    (\i ->
+                        let
+                            row =
+                                i // 8
+
+                            col =
+                                modBy 8 i
+
+                            sq =
+                                if flipped then
+                                    row * 8 + (7 - col)
+
+                                else
+                                    (7 - row) * 8 + col
+
+                            light =
+                                modBy 2 (Chess.fileOf sq + Chess.rankOf sq) == 1
+
+                            isLast =
+                                case lastMove of
+                                    Just ( a, b ) ->
+                                        sq == a || sq == b
+
+                                    Nothing ->
+                                        False
+
+                            occupied =
+                                Chess.pieceAt board sq /= Nothing
+
+                            isTarget =
+                                List.member sq targets
+                        in
+                        div
+                            [ classList
+                                [ ( "sq", True )
+                                , ( "light", light )
+                                , ( "last", isLast )
+                                , ( "selected", p.selected == Just sq && live )
+                                , ( "check", checkSq == Just sq )
+                                , ( "target", isTarget && not occupied )
+                                , ( "target-capture", isTarget && occupied )
+                                , ( "hover", hoverSq == Just sq && isTarget )
+                                ]
+                            ]
+                            [ if col == 0 then
+                                span [ class "coord rank" ] [ text (String.fromInt (Chess.rankOf sq + 1)) ]
+
+                              else
+                                text ""
+                            , if row == 7 then
+                                span [ class "coord file" ] [ text (String.fromChar (Char.fromCode (97 + Chess.fileOf sq))) ]
+
+                              else
+                                text ""
+                            ]
+                    )
+
+        arriving =
+            if p.animate then
+                Maybe.map Tuple.second lastMove
+
+            else
+                Nothing
+
+        fromOf =
+            Maybe.map Tuple.first lastMove
+
+        pieceLayer =
+            List.range 0 63
+                |> List.filterMap
+                    (\sq ->
+                        Chess.pieceAt board sq
+                            |> Maybe.map
+                                (\c ->
+                                    let
+                                        ( x, y ) =
+                                            pos sq
+
+                                        dragging =
+                                            case p.drag of
+                                                Just d ->
+                                                    d.from == sq && d.moved && live
+
+                                                Nothing ->
+                                                    False
+
+                                        arrive =
+                                            arriving == Just sq
+
+                                        ( fx, fy ) =
+                                            fromOf |> Maybe.map pos |> Maybe.withDefault ( x, y )
+
+                                        style =
+                                            if dragging then
+                                                case p.drag of
+                                                    Just d ->
+                                                        [ A.style "--x" (String.fromFloat (d.x * 8 - 0.5))
+                                                        , A.style "--y" (String.fromFloat (d.y * 8 - 0.5))
+                                                        ]
+
+                                                    Nothing ->
+                                                        []
+
+                                            else
+                                                [ A.style "--x" (String.fromInt x)
+                                                , A.style "--y" (String.fromInt y)
+                                                , A.style "--fx" (String.fromInt fx)
+                                                , A.style "--fy" (String.fromInt fy)
+                                                ]
+
+                                        key =
+                                            if arrive then
+                                                "a" ++ String.fromInt (List.length g.moves) ++ "-" ++ String.fromInt sq
+
+                                            else
+                                                String.fromInt sq
+                                    in
+                                    ( key
+                                    , div
+                                        ([ classList
+                                            [ ( "piece", True )
+                                            , ( "dragging", dragging )
+                                            , ( "arrive", arrive )
+                                            , ( "movable", live && canMove p g && Just (Chess.pieceColor c) == g.you )
+                                            ]
+                                         , A.style "background-image" ("url(/assets/pieces/" ++ Chess.pieceFile c ++ ".svg)")
+                                         ]
+                                            ++ style
+                                        )
+                                        []
+                                    )
+                                )
+                    )
+    in
+    div
+        [ A.id "board"
+        , classList [ ( "board", True ), ( "interactive", canMove p g ), ( "past", not live ) ]
+        , E.custom "pointerdown" (pointDecoder PointerDown True)
+        , E.on "pointermove" (pointDecoder PointerMove False |> D.map .message)
+        , E.on "pointerup" (pointDecoder PointerUp False |> D.map .message)
+        , E.on "pointercancel" (pointDecoder PointerUp False |> D.map .message)
+        , E.preventDefaultOn "contextmenu" (D.succeed ( CancelPromotion, True ))
+        ]
+        [ div [ class "squares" ] squareLayer
+        , Keyed.node "div" [ class "pieces" ] pieceLayer
+        , case p.promotion of
+            Just ( _, to ) ->
+                viewPromotion g to flipped
+
+            Nothing ->
+                text ""
+        ]
+
+
+pointDecoder : (Point -> Msg) -> Bool -> D.Decoder { message : Msg, stopPropagation : Bool, preventDefault : Bool }
+pointDecoder toMsg prevent =
+    D.map2 Point (D.field "cheeseX" D.float) (D.field "cheeseY" D.float)
+        |> D.map (\pt -> { message = toMsg pt, stopPropagation = False, preventDefault = prevent })
+
+
+viewPromotion : Game -> Int -> Bool -> Html Msg
+viewPromotion g to flipped =
+    let
+        color =
+            if g.you == Just "black" then
+                "b"
+
+            else
+                "w"
+
+        col =
+            if flipped then
+                7 - Chess.fileOf to
+
+            else
+                Chess.fileOf to
+    in
+    div [ class "promo-scrim", E.stopPropagationOn "pointerdown" (D.succeed ( CancelPromotion, True )) ]
+        [ div [ class "promo", A.style "--col" (String.fromInt col) ]
+            ([ ( 'q', "Q" ), ( 'n', "N" ), ( 'r', "R" ), ( 'b', "B" ) ]
+                |> List.map
+                    (\( c, l ) ->
+                        button
+                            [ class "promo-btn"
+                            , E.stopPropagationOn "pointerdown" (D.succeed ( Promote c, True ))
+                            , A.attribute "aria-label" ("Promote to " ++ l)
+                            ]
+                            [ img [ A.src ("/assets/pieces/" ++ color ++ l ++ ".svg"), A.alt "" ] [] ]
+                    )
+            )
+        ]
+
+
+viewOverlay : Model -> PlayState -> Game -> Html Msg
+viewOverlay model p g =
+    case g.status of
+        Waiting ->
+            if g.you /= Nothing then
+                overlayCard "invite"
+                    [ h2 [] [ text "Invite a friend" ]
+                    , p [ class "muted" ] [ text "Send them this link. The game starts as soon as they open it." ]
+                    , div [ class "link-box" ]
+                        [ input [ A.readonly True, A.value (gameUrl model), A.id "share-link", E.on "focus" (D.succeed Copy) ] []
+                        , button [ class "btn btn-primary", E.onClick Copy ]
+                            [ text
+                                (if p.copied then
+                                    "Copied ✓"
+
+                                 else
+                                    "Copy"
+                                )
+                            ]
+                        ]
+                    , div [ class "invite-actions" ]
+                        [ button [ class "btn btn-ghost", E.onClick Share ] [ text "Share…" ]
+                        , button [ class "btn btn-ghost", E.onClick (Send "abort") ] [ text "Cancel game" ]
+                        ]
+                    , div [ class "waiting-line" ] [ span [ class "dots" ] [ span [] [], span [] [], span [] [] ], text "Waiting for your opponent" ]
+                    ]
+
+            else
+                let
+                    host =
+                        case ( g.white, g.black ) of
+                            ( Just w, _ ) ->
+                                w.name
+
+                            ( _, Just b ) ->
+                                b.name
+
+                            _ ->
+                                "Someone"
+
+                    yourSide =
+                        if g.white == Nothing then
+                            "White"
+
+                        else
+                            "Black"
+                in
+                overlayCard "join"
+                    [ p [ class "eyebrow" ] [ text "You're invited" ]
+                    , h2 [] [ text (host ++ " wants to play") ]
+                    , div [ class "join-meta" ]
+                        [ span [ class "chip" ] [ text (Maybe.map (\c -> tcLabel c.base c.inc) g.clock |> Maybe.withDefault "No clock") ]
+                        , span [ class "chip" ] [ text ("You play " ++ yourSide) ]
+                        ]
+                    , Html.form [ class "join-form", E.onSubmit Join ]
+                        [ label [ A.for "join-name" ] [ text "Your name" ]
+                        , input [ A.id "join-name", A.value p.joinName, E.onInput JoinNameInput, A.maxlength 24, A.placeholder "Pick a name" ] []
+                        , button [ class "btn btn-primary btn-big", A.type_ "submit", A.disabled p.joining ]
+                            [ text
+                                (if p.joining then
+                                    "Joining…"
+
+                                 else
+                                    "Play"
+                                )
+                            ]
+                        ]
+                    ]
+
+        Over ->
+            if p.overlayClosed then
+                text ""
+
+            else
+                let
+                    ( headline, tone ) =
+                        resultHeadline g
+                in
+                overlayCard ("result " ++ tone)
+                    [ button [ class "close", E.onClick CloseOverlay, A.attribute "aria-label" "Close" ] [ text "×" ]
+                    , div [ class "result-score" ] [ text (scoreText g) ]
+                    , h2 [] [ text headline ]
+                    , p [ class "muted" ] [ text (reasonText g) ]
+                    , resultActions g
+                    ]
+
+        Active ->
+            text ""
+
+
+resultActions : Game -> Html Msg
+resultActions g =
+    div [ class "result-actions" ]
+        [ if g.you /= Nothing && g.result /= Just "*" then
+            case ( g.rematchOffer, g.you ) of
+                ( Just offered, Just me ) ->
+                    if offered == me then
+                        button [ class "btn btn-ghost", A.disabled True ] [ text "Rematch offered…" ]
+
+                    else
+                        button [ class "btn btn-primary pulse", E.onClick (Send "rematch") ] [ text "Accept rematch" ]
+
+                _ ->
+                    button [ class "btn btn-primary", E.onClick (Send "rematch") ] [ text "Rematch" ]
+
+          else
+            text ""
+        , a [ class "btn btn-ghost", A.href "/" ] [ text "New game" ]
+        ]
+
+
+overlayCard : String -> List (Html Msg) -> Html Msg
+overlayCard kind body =
+    div [ class "overlay" ] [ div [ class ("overlay-card pop " ++ kind) ] body ]
+
+
+winner : Game -> Maybe String
+winner g =
+    case g.result of
+        Just "1-0" ->
+            Just "white"
+
+        Just "0-1" ->
+            Just "black"
+
+        _ ->
+            Nothing
+
+
+scoreText : Game -> String
+scoreText g =
+    case g.result of
+        Just "1/2-1/2" ->
+            "½ – ½"
+
+        Just "1-0" ->
+            "1 – 0"
+
+        Just "0-1" ->
+            "0 – 1"
+
+        _ ->
+            "–"
+
+
+resultHeadline : Game -> ( String, String )
+resultHeadline g =
+    if g.result == Just "*" then
+        ( "Game aborted", "neutral" )
+
+    else
+        case ( winner g, g.you ) of
+            ( Nothing, _ ) ->
+                ( "Draw", "neutral" )
+
+            ( Just w, Just me ) ->
+                if w == me then
+                    ( "You won!", "win" )
+
+                else
+                    ( "You lost", "loss" )
+
+            ( Just w, Nothing ) ->
+                ( seatName (seatOf g w) (capitalize w) ++ " won", "neutral" )
+
+
+capitalize : String -> String
+capitalize s =
+    String.toUpper (String.left 1 s) ++ String.dropLeft 1 s
+
+
+reasonText : Game -> String
+reasonText g =
+    case g.reason of
+        Just "checkmate" ->
+            "by checkmate"
+
+        Just "timeout" ->
+            "on time"
+
+        Just "resignation" ->
+            "by resignation"
+
+        Just "agreement" ->
+            "by agreement"
+
+        Just "stalemate" ->
+            "by stalemate"
+
+        Just "repetition" ->
+            "by threefold repetition"
+
+        Just "insufficient material" ->
+            "by insufficient material"
+
+        Just "fifty-move rule" ->
+            "by the fifty-move rule"
+
+        Just "timeout vs insufficient material" ->
+            "time ran out, but there was no way to mate"
+
+        Just "aborted" ->
+            "Nobody played a move, so it doesn't count."
+
+        Just r ->
+            r
+
+        Nothing ->
+            ""
+
+
+statusLine : PlayState -> Game -> ( String, String )
+statusLine p g =
+    case g.status of
+        Waiting ->
+            ( "Waiting for an opponent", "wait" )
+
+        Over ->
+            ( Tuple.first (resultHeadline g) ++ " " ++ (if g.result == Just "*" then "" else reasonText g), "over" )
+
+        Active ->
+            if p.viewing /= Nothing then
+                ( "Looking back at move " ++ String.fromInt ((Maybe.withDefault 0 p.viewing + 1) // 2), "past" )
+
+            else if g.you == Just g.turn then
+                ( if g.check /= Nothing then
+                    "Check! Your move"
+
+                  else
+                    "Your move"
+                , "you"
+                )
+
+            else if g.you == Nothing then
+                ( capitalize g.turn ++ " to move", "watch" )
+
+            else
+                ( "Waiting for " ++ seatName (seatOf g g.turn) "them", "them" )
+
+
+viewPanel : Model -> PlayState -> Game -> Html Msg
+viewPanel _ p g =
+    let
+        ( line, tone ) =
+            statusLine p g
+    in
+    aside [ class "panel" ]
+        [ div [ class "panel-head" ]
+            [ div [ class ("status status-" ++ tone) ] [ span [ class "status-dot" ] [], text line ]
+            , div [ class "panel-meta" ]
+                [ span [ class "chip" ] [ text (Maybe.map (\c -> tcLabel c.base c.inc) g.clock |> Maybe.withDefault "No clock") ]
+                , if g.you == Nothing && g.status /= Waiting then
+                    span [ class "chip chip-watch" ] [ text "Watching" ]
+
+                  else
+                    text ""
+                ]
+            ]
+        , viewDrawOffer g
+        , viewMoves p g
+        , div [ class "nav-row" ]
+            [ navBtn "⏮" "First move" (ViewPly (Just 0)) (List.isEmpty g.moves || p.viewing == Just 0)
+            , navBtn "‹" "Previous move" (Step -1) (List.isEmpty g.moves || p.viewing == Just 0)
+            , navBtn "›" "Next move" (Step 1) (p.viewing == Nothing)
+            , navBtn "⏭" "Latest move" (ViewPly Nothing) (p.viewing == Nothing)
+            , navBtn "⇅" "Flip board" Flip False
+            ]
+        , viewActions p g
+        ]
+
+
+navBtn : String -> String -> Msg -> Bool -> Html Msg
+navBtn icon label msg disabled =
+    button [ class "nav-btn", E.onClick msg, A.disabled disabled, A.title label, A.attribute "aria-label" label ] [ text icon ]
+
+
+viewDrawOffer : Game -> Html Msg
+viewDrawOffer g =
+    case ( g.drawOffer, g.you, g.status ) of
+        ( Just by, Just me, Active ) ->
+            if by /= me then
+                div [ class "offer pop" ]
+                    [ span [] [ strong [] [ text (seatName (seatOf g by) "Your opponent") ], text " offers a draw" ]
+                    , div [ class "offer-actions" ]
+                        [ button [ class "btn btn-small btn-primary", E.onClick (Send "offerDraw") ] [ text "Accept" ]
+                        , button [ class "btn btn-small btn-ghost", E.onClick (Send "declineDraw") ] [ text "Decline" ]
+                        ]
+                    ]
+
+            else
+                div [ class "offer subtle" ] [ text "You offered a draw" ]
+
+        _ ->
+            text ""
+
+
+viewMoves : PlayState -> Game -> Html Msg
+viewMoves p g =
+    let
+        current =
+            Maybe.withDefault (List.length g.sans) p.viewing
+
+        pairs =
+            pairUp 1 g.sans
+
+        cell ply san =
+            button
+                [ classList [ ( "mv", True ), ( "on", ply == current ) ]
+                , E.onClick (ViewPly (Just ply))
+                ]
+                [ text san ]
+    in
+    div [ class "moves", A.id "moves" ]
+        (if List.isEmpty g.sans then
+            [ div [ class "moves-empty" ]
+                [ text
+                    (if g.status == Active then
+                        "White plays first. Moves show up here."
+
+                     else
+                        "No moves yet."
+                    )
+                ]
+            ]
+
+         else
+            List.map
+                (\( n, w, b ) ->
+                    div [ class "move-row" ]
+                        [ span [ class "move-no" ] [ text (String.fromInt n ++ ".") ]
+                        , cell (n * 2 - 1) w
+                        , case b of
+                            Just s ->
+                                cell (n * 2) s
+
+                            Nothing ->
+                                span [] []
+                        ]
+                )
+                pairs
+                ++ [ div [ class "moves-end", A.id "moves-end" ] [] ]
+        )
+
+
+pairUp : Int -> List String -> List ( Int, String, Maybe String )
+pairUp n sans =
+    case sans of
+        w :: b :: rest ->
+            ( n, w, Just b ) :: pairUp (n + 1) rest
+
+        [ w ] ->
+            [ ( n, w, Nothing ) ]
+
+        [] ->
+            []
+
+
+viewActions : PlayState -> Game -> Html Msg
+viewActions p g =
+    case ( g.status, g.you ) of
+        ( Active, Just me ) ->
+            div [ class "actions" ]
+                [ if List.length g.moves < 2 then
+                    button [ class "btn btn-ghost", E.onClick (Send "abort") ] [ text "Abort" ]
+
+                  else
+                    button [ classList [ ( "btn", True ), ( "btn-ghost", not p.confirmResign ), ( "btn-danger", p.confirmResign ) ], E.onClick Resign ]
+                        [ text
+                            (if p.confirmResign then
+                                "Really resign?"
+
+                             else
+                                "Resign"
+                            )
+                        ]
+                , button [ class "btn btn-ghost", E.onClick (Send "offerDraw"), A.disabled (g.drawOffer == Just me || List.length g.moves < 2) ]
+                    [ text
+                        (if g.drawOffer /= Nothing && g.drawOffer /= Just me then
+                            "Accept draw"
+
+                         else
+                            "Offer draw"
+                        )
+                    ]
+                ]
+
+        ( Over, _ ) ->
+            if p.overlayClosed then
+                div [ class "actions" ] [ resultActions g ]
+
+            else
+                text ""
+
+        ( Waiting, Just _ ) ->
+            div [ class "actions" ]
+                [ button [ class "btn btn-primary", E.onClick Copy ]
+                    [ text
+                        (if p.copied then
+                            "Link copied ✓"
+
+                         else
+                            "Copy invite link"
+                        )
+                    ]
+                ]
+
+        _ ->
+            text ""
+
+
+
+-- ACCOUNT
+
+
+viewAccount : Model -> Html Msg
+viewAccount model =
+    case model.me of
+        Nothing ->
+            div [ class "account" ] []
+
+        Just me ->
+            let
+                a =
+                    model.account
+            in
+            div [ class "account rise" ]
+                [ section [ class "card account-card" ]
+                    [ div [ class "account-head" ]
+                        [ avatar me.player.name
+                        , div []
+                            [ h1 [] [ text me.player.name ]
+                            , p [ class "muted" ]
+                                [ text
+                                    (case me.player.email of
+                                        Just e ->
+                                            "Saved account · " ++ e
+
+                                        Nothing ->
+                                            "Guest in this browser · " ++ String.fromInt (List.length me.games) ++ " games"
+                                    )
+                                ]
+                            ]
+                        ]
+                    , if model.editingName then
+                        Html.form [ class "inline-form", E.onSubmit SaveName ]
+                            [ input [ A.value model.nameDraft, E.onInput NameInput, A.maxlength 24, A.attribute "aria-label" "Your name" ] []
+                            , button [ class "btn btn-primary btn-small", A.type_ "submit" ] [ text "Save" ]
+                            ]
+
+                      else
+                        button [ class "btn btn-ghost btn-small", E.onClick EditName ] [ pencil, text " Change name" ]
+                    ]
+                , case a.done of
+                    Just d ->
+                        section [ class "card done pop" ] [ h2 [] [ text "All set" ], p [] [ text d ], a_ "/" "Back to playing" ]
+
+                    Nothing ->
+                        if me.player.claimed then
+                            section [ class "card" ]
+                                [ h2 [] [ text "Signed in" ]
+                                , p [ class "muted" ] [ text "Your games are saved to your account. Sign in with the same email on another device to pick them up there." ]
+                                , button [ class "btn btn-ghost", E.onClick SignOut ] [ text "Sign out of this browser" ]
+                                ]
+
+                        else
+                            viewAccountForm a
+                ]
+
+
+a_ : String -> String -> Html msg
+a_ href label =
+    a [ class "btn btn-primary", A.href href ] [ text label ]
+
+
+viewAccountForm : AccountForm -> Html Msg
+viewAccountForm a =
+    section [ class "card account-form" ]
+        [ div [ class "seg" ]
+            [ button [ classList [ ( "on", a.mode == Claiming ) ], E.onClick (AccountMode Claiming) ] [ text "Save my games" ]
+            , button [ classList [ ( "on", a.mode == SigningIn ) ], E.onClick (AccountMode SigningIn) ] [ text "I have an account" ]
+            ]
+        , p [ class "muted" ]
+            [ text
+                (case a.mode of
+                    Claiming ->
+                        "You don't need an account to play. Your games live in this browser. Add an email and password to keep them for good and play from any device."
+
+                    SigningIn ->
+                        "Sign in to the account you saved before. Games you've played in this browser move into it."
+                )
+            ]
+        , Html.form [ class "stack", E.onSubmit SubmitAccount ]
+            [ label [ A.for "email" ] [ text "Email" ]
+            , input [ A.id "email", A.type_ "email", A.value a.email, E.onInput EmailInput, A.attribute "autocomplete" "email", A.required True ] []
+            , label [ A.for "password" ] [ text "Password" ]
+            , input
+                [ A.id "password"
+                , A.type_ "password"
+                , A.value a.password
+                , E.onInput PasswordInput
+                , A.required True
+                , A.attribute "autocomplete"
+                    (if a.mode == Claiming then
+                        "new-password"
+
+                     else
+                        "current-password"
+                    )
+                , A.placeholder
+                    (if a.mode == Claiming then
+                        "At least 8 characters"
+
+                     else
+                        ""
+                    )
+                ]
+                []
+            , case a.error of
+                Just e ->
+                    p [ class "form-error" ] [ text e ]
+
+                Nothing ->
+                    text ""
+            , button [ class "btn btn-primary btn-big", A.type_ "submit", A.disabled a.busy ]
+                [ text
+                    (case ( a.mode, a.busy ) of
+                        ( _, True ) ->
+                            "One moment…"
+
+                        ( Claiming, False ) ->
+                            "Save my games"
+
+                        ( SigningIn, False ) ->
+                            "Sign in"
+                    )
+                ]
+            ]
+        ]

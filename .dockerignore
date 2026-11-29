@@ -1,0 +1,7 @@
+target
+data
+frontend/elm-stuff
+frontend/dist
+.git
+*.db
+*.db-*

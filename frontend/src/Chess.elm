@@ -1,0 +1,275 @@
+module Chess exposing
+    ( Captures
+    , applyMove
+    , captures
+    , destinations
+    , fileOf
+    , formatClock
+    , isPromotion
+    , pieceAt
+    , pieceColor
+    , pieceFile
+    , rankOf
+    , squareFromName
+    , squareName
+    )
+
+{-| Board helpers. The server knows the rules; the app only needs to read
+the board string (64 characters, a1 first, `PNBRQK` white and `pnbrqk`
+black), pick out where a piece may go from the server's legal move list,
+and draw a move straight away while the server confirms it.
+-}
+
+import Dict
+
+
+fileOf : Int -> Int
+fileOf sq =
+    modBy 8 sq
+
+
+rankOf : Int -> Int
+rankOf sq =
+    sq // 8
+
+
+squareName : Int -> String
+squareName sq =
+    String.fromChar (Char.fromCode (97 + fileOf sq)) ++ String.fromInt (rankOf sq + 1)
+
+
+squareFromName : String -> Maybe Int
+squareFromName name =
+    case String.toList name of
+        [ f, r ] ->
+            let
+                file =
+                    Char.toCode f - 97
+
+                rank =
+                    Char.toCode r - 49
+            in
+            if file >= 0 && file < 8 && rank >= 0 && rank < 8 then
+                Just (rank * 8 + file)
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+pieceAt : String -> Int -> Maybe Char
+pieceAt board sq =
+    case String.uncons (String.slice sq (sq + 1) board) of
+        Just ( '.', _ ) ->
+            Nothing
+
+        Just ( c, _ ) ->
+            Just c
+
+        Nothing ->
+            Nothing
+
+
+pieceColor : Char -> String
+pieceColor c =
+    if Char.isUpper c then
+        "white"
+
+    else
+        "black"
+
+
+{-| The image name for a piece: `wN`, `bQ`, ...
+-}
+pieceFile : Char -> String
+pieceFile c =
+    (if Char.isUpper c then
+        "w"
+
+     else
+        "b"
+    )
+        ++ String.fromChar (Char.toUpper c)
+
+
+{-| Squares the piece on `from` may move to, from the legal UCI moves.
+-}
+destinations : List String -> Int -> List Int
+destinations legal from =
+    let
+        name =
+            squareName from
+    in
+    legal
+        |> List.filter (\m -> String.left 2 m == name)
+        |> List.filterMap (\m -> squareFromName (String.slice 2 4 m))
+
+
+isPromotion : List String -> Int -> Int -> Bool
+isPromotion legal from to =
+    List.member (squareName from ++ squareName to ++ "q") legal
+
+
+setAt : Int -> Char -> String -> String
+setAt sq c board =
+    String.left sq board ++ String.fromChar c ++ String.dropLeft (sq + 1) board
+
+
+{-| Draws a move on the board: castling moves the rook, en passant takes
+the pawn, a fifth letter promotes. The server's answer replaces it.
+-}
+applyMove : String -> String -> String
+applyMove uci board =
+    case ( squareFromName (String.slice 0 2 uci), squareFromName (String.slice 2 4 uci) ) of
+        ( Just from, Just to ) ->
+            case pieceAt board from of
+                Nothing ->
+                    board
+
+                Just p ->
+                    let
+                        upper =
+                            Char.toUpper p
+
+                        moved =
+                            case String.uncons (String.dropLeft 4 uci) of
+                                Just ( promo, _ ) ->
+                                    if Char.isUpper p then
+                                        Char.toUpper promo
+
+                                    else
+                                        promo
+
+                                Nothing ->
+                                    p
+
+                        base =
+                            board |> setAt from '.' |> setAt to moved
+
+                        df =
+                            fileOf to - fileOf from
+                    in
+                    if upper == 'K' && abs df == 2 then
+                        let
+                            ( rookFrom, rookTo ) =
+                                if df > 0 then
+                                    ( to + 1, to - 1 )
+
+                                else
+                                    ( to - 2, to + 1 )
+                        in
+                        case pieceAt base rookFrom of
+                            Just r ->
+                                base |> setAt rookFrom '.' |> setAt rookTo r
+
+                            Nothing ->
+                                base
+
+                    else if upper == 'P' && df /= 0 && pieceAt board to == Nothing then
+                        setAt (rankOf from * 8 + fileOf to) '.' base
+
+                    else
+                        base
+
+        _ ->
+            board
+
+
+type alias Captures =
+    { byWhite : List Char
+    , byBlack : List Char
+    , advantage : Int
+    }
+
+
+{-| What each side has taken (from the pieces missing off the board), and
+the material lead (positive: white is ahead).
+-}
+captures : String -> Captures
+captures board =
+    let
+        count =
+            String.foldl (\c d -> Dict.update c (\n -> Just (Maybe.withDefault 0 n + 1)) d) Dict.empty board
+
+        have c =
+            Dict.get c count |> Maybe.withDefault 0
+
+        start =
+            [ ( 'q', 1 ), ( 'r', 2 ), ( 'b', 2 ), ( 'n', 2 ), ( 'p', 8 ) ]
+
+        value c =
+            case Char.toLower c of
+                'q' ->
+                    9
+
+                'r' ->
+                    5
+
+                'b' ->
+                    3
+
+                'n' ->
+                    3
+
+                'p' ->
+                    1
+
+                _ ->
+                    0
+
+        missing toCase =
+            List.concatMap (\( c, n ) -> List.repeat (max 0 (n - have (toCase c))) (toCase c)) start
+
+        material isUpper =
+            String.foldl
+                (\c sum ->
+                    if Char.isAlpha c && Char.isUpper c == isUpper then
+                        sum + value c
+
+                    else
+                        sum
+                )
+                0
+                board
+    in
+    { byWhite = missing identity
+    , byBlack = missing Char.toUpper
+    , advantage = material True - material False
+    }
+
+
+{-| `5:00`, `0:42`, and tenths under ten seconds: `9.4`.
+-}
+formatClock : Int -> String
+formatClock ms =
+    let
+        clamped =
+            max 0 ms
+    in
+    if clamped < 10000 then
+        String.fromInt (clamped // 1000) ++ "." ++ String.fromInt (modBy 10 (clamped // 100))
+
+    else
+        let
+            total =
+                (clamped + 999) // 1000
+
+            h =
+                total // 3600
+
+            m =
+                modBy 60 (total // 60)
+
+            s =
+                modBy 60 total
+
+            pad n =
+                String.padLeft 2 '0' (String.fromInt n)
+        in
+        if h > 0 then
+            String.fromInt h ++ ":" ++ pad m ++ ":" ++ pad s
+
+        else
+            String.fromInt m ++ ":" ++ pad s

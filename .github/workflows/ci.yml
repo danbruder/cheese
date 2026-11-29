@@ -1,0 +1,45 @@
+name: CI
+
+# Tests run here; the litehouse deploy workflow only builds the image.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+
+  elm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Elm and elm-test
+        run: npm install -g elm@0.19.1-6 elm-test@0.19.1-revision16
+      - uses: actions/cache@v4
+        with:
+          path: ~/.elm
+          key: elm-${{ hashFiles('frontend/elm.json') }}
+      - name: Build (optimized)
+        working-directory: frontend
+        run: elm make src/Main.elm --optimize --output=/dev/null
+      - name: Tests
+        working-directory: frontend
+        run: elm-test
