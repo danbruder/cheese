@@ -41,6 +41,9 @@
 
 html, body {
   margin: 0;
+  /* Nothing scrolls sideways, ever (the tilted board's shadow included). */
+  overflow-x: clip;
+  max-width: 100%;
   min-height: 100%;
   background: var(--bg);
   color: var(--text);
@@ -78,6 +81,8 @@ body::after {
 }
 
 button, input { font: inherit; color: inherit; }
+/* iOS zooms in on any field under 16px when it's focused: never go below. */
+input, select, textarea { font-size: 16px !important; }
 button { background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
 button:disabled { cursor: default; }
 a { color: inherit; text-decoration: none; }
@@ -227,6 +232,7 @@ label { font-size: 0.85rem; font-weight: 600; color: var(--muted); }
   align-items: center;
   padding: clamp(8px, 4vw, 40px) 0 clamp(28px, 5vw, 56px);
 }
+.hero > * { min-width: 0; }
 .eyebrow {
   font-size: 0.78rem;
   font-weight: 700;
@@ -590,7 +596,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .overlay-card h2 { font-size: clamp(1.4rem, 3.4vw, 1.9rem); }
 .overlay-card .eyebrow { margin: 0; }
 .link-box { display: flex; gap: 8px; }
-.link-box input { min-height: 44px; font-size: 0.9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.link-box input { min-height: 44px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .invite-actions { display: flex; gap: 8px; }
 .invite-actions .btn { flex: 1; }
 .waiting-line { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.88rem; }
@@ -789,7 +795,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   .clock { min-width: 92px; font-size: 1.3rem; padding: 6px 12px; }
   .save-link { display: none; }
   .me-name { max-width: 10ch; }
-  .hero h1 { font-size: 2.7rem; }
+  .hero h1 { font-size: clamp(2.2rem, 11vw, 2.7rem); }
   .lede { font-size: 1rem; }
   .tc-groups { grid-template-columns: 1fr; }
   .overlay-card { padding: 18px; gap: 10px; border-radius: 16px; }
