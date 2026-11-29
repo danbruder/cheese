@@ -1013,7 +1013,7 @@ view model =
                 "Your account · Cheese"
 
             _ ->
-                "Cheese · chess with friends"
+                "Cheese · play chess with a friend"
     , body =
         [ div [ class "app" ]
             [ topbar model
@@ -1174,9 +1174,9 @@ viewHome model =
     div [ class "home" ]
         [ section [ class "hero" ]
             [ div [ class "hero-copy rise" ]
-                [ p [ class "eyebrow" ] [ text "Chess with friends" ]
-                , h1 [] [ text "Send a link.", br [] [], em [] [ text "Play a game." ] ]
-                , p [ class "lede" ] [ text "Make a game, share the link, and you're playing. No sign up, no downloads. Your games are kept for you." ]
+                [ p [ class "eyebrow" ] [ text "Online chess" ]
+                , h1 [] [ text "Play chess", br [] [], em [] [ text "with a friend." ] ]
+                , p [ class "lede" ] [ text "Start a game, send your friend the link, and play chess right in the browser. No sign up, no downloads. Your games are kept for you." ]
                 , viewNameRow model
                 ]
             , viewNewGame model

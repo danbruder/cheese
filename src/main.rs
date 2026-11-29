@@ -334,10 +334,10 @@ fn page(app: &App, headers: &HeaderMap, title: &str, description: &str) -> Respo
     with_cookies(res, &ctx)
 }
 
-const TAGLINE: &str = "Make a game, send the link, play. No sign up.";
+const TAGLINE: &str = "Play chess with a friend online. Start a game, send the link, play. No sign up.";
 
 async fn index(State(app): State<App>, headers: HeaderMap) -> Response {
-    page(&app, &headers, "Cheese · chess with friends", TAGLINE)
+    page(&app, &headers, "Cheese · play chess with a friend", TAGLINE)
 }
 
 /// A shared link previews as an invitation from whoever made the game.
@@ -350,7 +350,7 @@ async fn game_page(State(app): State<App>, Path(id): Path<String>, headers: Head
     match host {
         Some((name, game::Status::Waiting)) => page(&app, &headers, &format!("{name} challenges you · Cheese"), "Tap to take the open seat and play."),
         Some((name, _)) => page(&app, &headers, &format!("{name}'s game · Cheese"), "Watch the game live."),
-        None => page(&app, &headers, "Cheese · chess with friends", TAGLINE),
+        None => page(&app, &headers, "Cheese · play chess with a friend", TAGLINE),
     }
 }
 
