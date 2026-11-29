@@ -1092,6 +1092,13 @@ topbar model =
         ]
 
 
+{-| Inline style with CSS custom properties (`A.style` can't set those).
+-}
+vars : List ( String, String ) -> Attribute msg
+vars pairs =
+    A.attribute "style" (String.join ";" (List.map (\( k, v ) -> k ++ ":" ++ v) pairs))
+
+
 avatar : String -> Html msg
 avatar name =
     let
@@ -1101,7 +1108,7 @@ avatar name =
         initial =
             String.left 1 (String.trim name) |> String.toUpper
     in
-    span [ class "avatar", A.style "--hue" (String.fromInt hue) ] [ text initial ]
+    span [ class "avatar", vars [ ( "--hue", String.fromInt hue ) ] ] [ text initial ]
 
 
 viewToast : Model -> Html Msg
@@ -1312,7 +1319,7 @@ viewSummary i g =
         ( badge, badgeClass ) =
             summaryBadge g
     in
-    a [ class "game-card", A.href ("/g/" ++ g.id), A.style "--i" (String.fromInt (min i 12)) ]
+    a [ class "game-card", A.href ("/g/" ++ g.id), vars [ ( "--i", String.fromInt (min i 12) ) ] ]
         [ miniBoard g.board (g.you == "black")
         , div [ class "game-card-body" ]
             [ div [ class "game-card-top" ]
@@ -1757,18 +1764,18 @@ viewBoard p g board flipped =
                                             if dragging then
                                                 case p.drag of
                                                     Just d ->
-                                                        [ A.style "--x" (String.fromFloat (d.x * 8 - 0.5))
-                                                        , A.style "--y" (String.fromFloat (d.y * 8 - 0.5))
+                                                        [ ( "--x", String.fromFloat (d.x * 8 - 0.5) )
+                                                        , ( "--y", String.fromFloat (d.y * 8 - 0.5) )
                                                         ]
 
                                                     Nothing ->
                                                         []
 
                                             else
-                                                [ A.style "--x" (String.fromInt x)
-                                                , A.style "--y" (String.fromInt y)
-                                                , A.style "--fx" (String.fromInt fx)
-                                                , A.style "--fy" (String.fromInt fy)
+                                                [ ( "--x", String.fromInt x )
+                                                , ( "--y", String.fromInt y )
+                                                , ( "--fx", String.fromInt fx )
+                                                , ( "--fy", String.fromInt fy )
                                                 ]
 
                                         key =
@@ -1786,9 +1793,8 @@ viewBoard p g board flipped =
                                             , ( "arrive", arrive )
                                             , ( "movable", live && canMove p g && Just (Chess.pieceColor c) == g.you )
                                             ]
-                                         , A.style "background-image" ("url(/assets/pieces/" ++ Chess.pieceFile c ++ ".svg)")
+                                         , vars (( "background-image", "url(/assets/pieces/" ++ Chess.pieceFile c ++ ".svg)" ) :: style)
                                          ]
-                                            ++ style
                                         )
                                         []
                                     )
@@ -1839,7 +1845,7 @@ viewPromotion g to flipped =
                 Chess.fileOf to
     in
     div [ class "promo-scrim", E.stopPropagationOn "pointerdown" (D.succeed ( CancelPromotion, True )) ]
-        [ div [ class "promo", A.style "--col" (String.fromInt col) ]
+        [ div [ class "promo", vars [ ( "--col", String.fromInt col ) ] ]
             ([ ( 'q', "Q" ), ( 'n', "N" ), ( 'r', "R" ), ( 'b', "B" ) ]
                 |> List.map
                     (\( c, l ) ->
@@ -1855,7 +1861,7 @@ viewPromotion g to flipped =
 
 
 viewOverlay : Model -> PlayState -> Game -> Html Msg
-viewOverlay model p g =
+viewOverlay model ps g =
     case g.status of
         Waiting ->
             if g.you /= Nothing then
@@ -1866,7 +1872,7 @@ viewOverlay model p g =
                         [ input [ A.readonly True, A.value (gameUrl model), A.id "share-link", E.on "focus" (D.succeed Copy) ] []
                         , button [ class "btn btn-primary", E.onClick Copy ]
                             [ text
-                                (if p.copied then
+                                (if ps.copied then
                                     "Copied ✓"
 
                                  else
@@ -1910,10 +1916,10 @@ viewOverlay model p g =
                         ]
                     , Html.form [ class "join-form", E.onSubmit Join ]
                         [ label [ A.for "join-name" ] [ text "Your name" ]
-                        , input [ A.id "join-name", A.value p.joinName, E.onInput JoinNameInput, A.maxlength 24, A.placeholder "Pick a name" ] []
-                        , button [ class "btn btn-primary btn-big", A.type_ "submit", A.disabled p.joining ]
+                        , input [ A.id "join-name", A.value ps.joinName, E.onInput JoinNameInput, A.maxlength 24, A.placeholder "Pick a name" ] []
+                        , button [ class "btn btn-primary btn-big", A.type_ "submit", A.disabled ps.joining ]
                             [ text
-                                (if p.joining then
+                                (if ps.joining then
                                     "Joining…"
 
                                  else
@@ -1924,7 +1930,7 @@ viewOverlay model p g =
                     ]
 
         Over ->
-            if p.overlayClosed then
+            if ps.overlayClosed then
                 text ""
 
             else
@@ -2072,7 +2078,13 @@ statusLine p g =
             ( "Waiting for an opponent", "wait" )
 
         Over ->
-            ( Tuple.first (resultHeadline g) ++ " " ++ (if g.result == Just "*" then "" else reasonText g), "over" )
+            ( if g.result == Just "*" then
+                "Game aborted"
+
+              else
+                String.replace "!" "" (Tuple.first (resultHeadline g)) ++ " " ++ reasonText g
+            , "over"
+            )
 
         Active ->
             if p.viewing /= Nothing then

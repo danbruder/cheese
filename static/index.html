@@ -64,6 +64,11 @@
         s.onopen = function () { retry = 0; app.ports.wsStatus.send(true); };
         s.onmessage = function (e) {
           try { app.ports.wsMessage.send(JSON.parse(e.data)); } catch (err) {}
+          // Keep the newest move in view.
+          requestAnimationFrame(function () {
+            var m = document.getElementById("moves");
+            if (m && !document.querySelector(".board.past")) { m.scrollTop = m.scrollHeight; m.scrollLeft = m.scrollWidth; }
+          });
         };
         s.onclose = function () {
           if (socket !== s) return;

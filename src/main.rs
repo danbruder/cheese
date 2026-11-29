@@ -195,8 +195,6 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
 
 // ------------------------------------------------------------- frontend
 
-const PIECES: [&str; 12] = ["wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP"];
-
 #[cfg(embed_frontend)]
 mod files {
     macro_rules! pieces {
@@ -234,10 +232,12 @@ mod files {
 
 #[cfg(not(embed_frontend))]
 mod files {
+    const PIECES: [&str; 12] = ["wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP"];
+
     /// Dev: read from disk so frontend edits never need a Rust rebuild.
     pub fn get(name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
         let root = env!("CARGO_MANIFEST_DIR");
-        let piece = name.strip_prefix("pieces/").and_then(|p| p.strip_suffix(".svg")).is_some_and(|p| super::PIECES.contains(&p));
+        let piece = name.strip_prefix("pieces/").and_then(|p| p.strip_suffix(".svg")).is_some_and(|p| PIECES.contains(&p));
         let path = match name {
             "main.js" => format!("{root}/frontend/dist/main.js"),
             "index.html" | "app.css" | "icon.svg" | "icon-180.png" | "manifest.webmanifest" => format!("{root}/static/{name}"),

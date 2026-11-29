@@ -1,0 +1,68 @@
+# Cheese
+
+Chess with friends. Make a game, send the link, play. No sign up: your
+first visit gives you a player and a ten-year cookie, so your name and games
+stick around. If you want them on another device, "Save your games" adds an
+email and password to that same player; signing in elsewhere moves that
+browser's guest games into the account.
+
+Rust (axum, rusqlite) + an Elm single-page app, built like `up` and
+`tutor`: one binary that serves a JSON RPC API, a websocket per game, and
+the embedded Elm app. Deployed on litehouse.
+
+## How it works
+
+- **Games.** `createGame` picks a time control and a colour and returns a
+  short id; `/g/{id}` is the shareable link (its page title and preview say
+  who's inviting you). The first other person to open it and press Play
+  takes the open seat; anyone after that watches.
+- **Rules on the server.** `chess.rs` wraps `cozy-chess`: legal moves, SAN,
+  checkmate, stalemate, threefold repetition, fifty moves, insufficient
+  material. The browser only draws: it gets the board after every ply and
+  the list of legal moves, and sends a UCI move.
+- **Live.** `hub.rs` keeps a room per open game. Every change is saved to
+  SQLite and pings each open socket, which sends its viewer a fresh
+  snapshot (`Game::view`). Clocks start once both sides have moved; a timer
+  per room ends the game on time even if nobody's connected.
+- **Draws, resigning, aborting, rematches** are socket actions
+  (`hub::Action`). A rematch swaps colours and both pages follow it.
+
+## Development
+
+Needs Rust (stable) and Elm 0.19.1 (`npm i -g elm elm-test`).
+
+```sh
+scripts/dev.sh        # http://localhost:8080, rebuilds Elm and Rust on change
+cargo clippy --all-targets -- -D warnings
+cargo test            # rules, clocks, accounts, and two players over real sockets
+(cd frontend && elm-test)
+```
+
+### Why the loop is fast (same as `up`)
+
+- Debug builds don't embed the frontend: `build.rs` is a no-op unless it's a
+  release build (or `CHEESE_EMBED=1`), so the server reads
+  `frontend/dist/main.js` and `static/*` from disk per request. Elm and CSS
+  edits never recompile Rust.
+- Lean crates: axum without default features, no tower-http, rusqlite.
+- `[profile.dev]` keeps line tables only, no debug info for dependencies.
+- Release builds favour build time over speed (`opt-level = 1`, no LTO, 16
+  codegen units); bcrypt's blowfish is the one crate kept at `opt-level = 3`.
+- The Dockerfile compiles dependencies in their own layer, so a deploy that
+  only touches app code rebuilds just the app.
+
+## Deploying
+
+Pushes to `main` build the image in GitHub Actions and deploy it on
+litehouse (`.github/workflows/litehouse-deploy.yml`). Data lives in
+`/data/app.db`, backed up nightly. Pages poll `/version` and reload after a
+deploy, except mid-game.
+
+| Variable | What it's for |
+| --- | --- |
+| `DATABASE_PATH` | Defaults to `/data/app.db` in the image |
+| `PORT` | 8080 |
+| `INSECURE_COOKIES` | Set to drop `Secure` from the cookie when serving plain http |
+
+Chess pieces are Colin M.L. Burnett's set (`static/pieces/`), used under
+its BSD/GPL/GFDL licence.

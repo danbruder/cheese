@@ -434,7 +434,7 @@ impl Game {
 pub fn pick_side(choice: &str) -> Side {
     match Side::parse(choice) {
         Some(s) => s,
-        None if random_u32() % 2 == 0 => Side::White,
+        None if random_u32().is_multiple_of(2) => Side::White,
         None => Side::Black,
     }
 }
@@ -467,7 +467,7 @@ pub fn list_for(conn: &Connection, player: i64, limit: i64) -> Result<Vec<Value>
             "clock": base.map(|b| json!({"base": b, "inc": inc})),
             "plies": plies,
             "board": board,
-            "turn": if plies % 2 == 0 { "white" } else { "black" },
+            "turn": if plies.is_multiple_of(2) { "white" } else { "black" },
             "updatedAt": r.get::<_, String>(7)?,
             "white": r.get::<_, Option<String>>(9)?,
             "black": r.get::<_, Option<String>>(11)?,

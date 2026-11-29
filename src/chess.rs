@@ -282,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn insufficient_material() {
         let mut p = Position::default();
         p.board = "8/8/4k3/8/8/3K4/8/8 w - - 0 1".parse().unwrap();
