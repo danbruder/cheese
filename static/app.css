@@ -259,7 +259,13 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .name-row.skeleton { width: 240px; height: 56px; animation: shimmer 1.4s infinite; }
 @keyframes shimmer { 50% { opacity: 0.55; } }
 
-.new-game h2 { font-size: 1.6rem; margin-bottom: 18px; }
+.new-game h2 { font-size: 1.6rem; }
+.new-game-sub { margin: 6px 0 18px; }
+.options { display: grid; gap: 8px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.options .tc-group-name { margin: 6px 0 0; }
+.options .tc { flex: 0 1 auto; min-height: 34px; min-width: 0; font-size: 0.84rem; padding: 0 11px; }
+.options .color-btn { flex-direction: row; justify-content: center; gap: 6px; padding: 6px; }
+.options .color-btn img, .options .half-king { width: 24px; height: 24px; }
 .tc-groups { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 16px; }
 .tc-group-name { display: block; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); margin-bottom: 7px; }
 .tc-row { display: flex; gap: 6px; flex-wrap: wrap; }

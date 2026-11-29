@@ -191,7 +191,7 @@ init flags url key =
             , loadError = Nothing
             , nameDraft = ""
             , editingName = False
-            , clock = "5+0"
+            , clock = "none"
             , color = "random"
             , creating = False
             , play = Nothing
@@ -1134,13 +1134,9 @@ viewNotFound =
 -- HOME
 
 
-clockChoices : List ( String, List String )
-clockChoices =
-    [ ( "Bullet", [ "1+0", "2+1" ] )
-    , ( "Blitz", [ "3+0", "3+2", "5+0" ] )
-    , ( "Rapid", [ "10+0", "15+10" ] )
-    , ( "Slow", [ "30+0", "none" ] )
-    ]
+clockOptions : List String
+clockOptions =
+    [ "none", "1+0", "3+2", "5+0", "10+0", "15+10", "30+0" ]
 
 
 clockLabel : String -> String
@@ -1224,35 +1220,35 @@ viewNewGame : Model -> Html Msg
 viewNewGame model =
     section [ class "card new-game rise rise-2" ]
         [ h2 [] [ text "New game" ]
-        , div [ class "tc-groups" ]
-            (clockChoices
-                |> List.map
-                    (\( group, choices ) ->
-                        div [ class "tc-group" ]
-                            [ span [ class "tc-group-name" ] [ text group ]
-                            , div [ class "tc-row" ]
-                                (choices
-                                    |> List.map
-                                        (\c ->
-                                            button
-                                                [ classList [ ( "tc", True ), ( "on", model.clock == c ) ]
-                                                , E.onClick (PickClock c)
-                                                , A.attribute "aria-pressed"
-                                                    (if model.clock == c then
-                                                        "true"
+        , p [ class "muted new-game-sub" ] [ text (gameSummary model) ]
+        , button [ class "btn btn-primary btn-big", E.onClick Create, A.disabled (model.creating || model.me == Nothing) ]
+            [ if model.creating then
+                text "Setting up the board…"
 
-                                                     else
-                                                        "false"
-                                                    )
-                                                ]
-                                                [ text (clockLabel c) ]
-                                        )
-                                )
-                            ]
-                    )
-            )
-        , div [ class "color-pick" ]
-            [ span [ class "tc-group-name" ] [ text "Play as" ]
+              else
+                text "Start game"
+            ]
+        , div [ class "options" ]
+            [ span [ class "tc-group-name" ] [ text "Clock" ]
+            , div [ class "tc-row" ]
+                (clockOptions
+                    |> List.map
+                        (\c ->
+                            button
+                                [ classList [ ( "tc", True ), ( "on", model.clock == c ) ]
+                                , E.onClick (PickClock c)
+                                , A.attribute "aria-pressed"
+                                    (if model.clock == c then
+                                        "true"
+
+                                     else
+                                        "false"
+                                    )
+                                ]
+                                [ text (clockLabel c) ]
+                        )
+                )
+            , span [ class "tc-group-name" ] [ text "Play as" ]
             , div [ class "color-row" ]
                 ([ ( "white", "White", "wK" ), ( "random", "Random", "" ), ( "black", "Black", "bK" ) ]
                     |> List.map
@@ -1268,14 +1264,24 @@ viewNewGame model =
                         )
                 )
             ]
-        , button [ class "btn btn-primary btn-big", E.onClick Create, A.disabled (model.creating || model.me == Nothing) ]
-            [ if model.creating then
-                text "Setting up the board…"
-
-              else
-                text "Create game & get link"
-            ]
         ]
+
+
+gameSummary : Model -> String
+gameSummary model =
+    let
+        side =
+            case model.color of
+                "white" ->
+                    "you play White"
+
+                "black" ->
+                    "you play Black"
+
+                _ ->
+                    "colours picked at random"
+    in
+    clockLabel model.clock ++ ", " ++ side ++ ". You'll get a link to send."
 
 
 viewGames : Model -> Html Msg
