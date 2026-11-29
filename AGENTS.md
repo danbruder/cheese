@@ -23,7 +23,7 @@ Frontend (`frontend/src/`):
 - `Api.elm`: types, decoders, RPC calls. `Chess.elm`: board helpers
   (tested in `frontend/tests`).
 - `static/index.html`: ports (socket with reconnect, sounds, copy/share,
-  version polling) and the board pointer tagging (`cheeseX/Y`).
+  version polling) and the board pointer tagging (`cheeseX/Y`, undoing the 2.5D tilt; keep `--tilt-deg` in app.css in step).
 - `static/app.css` is the whole design system.
 
 ## Rules

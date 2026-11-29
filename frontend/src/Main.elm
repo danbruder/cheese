@@ -1816,7 +1816,8 @@ viewBoard p g board flipped =
         , E.on "pointercancel" (pointDecoder PointerUp False |> D.map .message)
         , E.preventDefaultOn "contextmenu" (D.succeed ( CancelPromotion, True ))
         ]
-        [ div [ class "squares" ] squareLayer
+        [ div [ class "board-shadow" ] []
+        , div [ class "squares" ] squareLayer
         , Keyed.node "div" [ class "pieces" ] pieceLayer
         , case p.promotion of
             Just ( _, to ) ->

@@ -37,6 +37,29 @@
       // with its position as a fraction of the board (cheeseX, cheeseY), and
       // capture the pointer so the drag keeps reporting outside the board.
       var activeBoard = null;
+      // The board is tilted back by --tilt-deg about its centre and viewed
+      // with the frame's perspective, so undo that projection: a screen
+      // point (X, Y) from the board's centre lies on the board at (u, v).
+      function onBoard(board, cx, cy) {
+        var frame = board.parentElement;
+        var fr = frame.getBoundingClientRect();
+        var W = board.offsetWidth, H = board.offsetHeight;
+        var tilt = (parseFloat(getComputedStyle(frame).getPropertyValue("--tilt-deg")) || 0) * Math.PI / 180;
+        var d = parseFloat(getComputedStyle(frame).perspective) || 0;
+        var ox = fr.left + fr.width / 2, oy = fr.top + fr.height / 2;
+        var bx = fr.left + board.offsetLeft + W / 2, by = fr.top + board.offsetTop + H / 2;
+        var X = cx - ox, Y = cy - oy;
+        var u, v;
+        if (!d || !tilt) { u = cx - bx; v = cy - by; }
+        else {
+          // Board centre sits (by - oy) below the perspective origin.
+          var c = by - oy, s = Math.sin(tilt), k = Math.cos(tilt);
+          // Screen y of a board point v: oy + (c + v k) d / (d - v s).
+          v = (Y - c) * d / (k * d + Y * s);
+          u = X * (d - v * s) / d - (bx - ox);
+        }
+        return { x: (u + W / 2) / W, y: (v + H / 2) / H };
+      }
       ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach(function (type) {
         document.addEventListener(type, function (e) {
           var board = type === "pointerdown" ? (e.target.closest && e.target.closest("#board")) : activeBoard;
@@ -47,9 +70,9 @@
             try { board.setPointerCapture(e.pointerId); } catch (err) {}
             unlockAudio();
           }
-          var r = board.getBoundingClientRect();
-          e.cheeseX = (e.clientX - r.left) / r.width;
-          e.cheeseY = (e.clientY - r.top) / r.height;
+          var pt = onBoard(board, e.clientX, e.clientY);
+          e.cheeseX = pt.x;
+          e.cheeseY = pt.y;
           if (type === "pointerup" || type === "pointercancel") activeBoard = null;
         }, true);
       });
