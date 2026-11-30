@@ -75,6 +75,8 @@ pub struct Game {
     // Live only (not saved): open offers.
     pub draw_offer: Option<Side>,
     pub rematch_offer: Option<Side>,
+    /// The computer's side and level, when one of the players is the computer.
+    pub bot: Option<(Side, u8)>,
 }
 
 /// What a viewer can do changes what the browser shows, so each one gets
@@ -103,6 +105,7 @@ impl Game {
             pos: Position::default(),
             draw_offer: None,
             rematch_offer: None,
+            bot: None,
         }
     }
 
@@ -116,7 +119,7 @@ impl Game {
         }
     }
 
-    fn player(&self, side: Side) -> Option<i64> {
+    pub fn player(&self, side: Side) -> Option<i64> {
         match side {
             Side::White => self.white,
             Side::Black => self.black,
@@ -303,6 +306,7 @@ impl Game {
                 let mut g = Game::new(b, Side::White, self.tc);
                 g.black = Some(w);
                 g.status = Status::Active;
+                g.bot = self.bot.map(|(s, l)| (s.other(), l));
                 self.rematch_id = Some(g.id.clone());
                 self.rematch_offer = None;
                 Ok(Some(g))
@@ -319,7 +323,10 @@ impl Game {
         let you = viewer.and_then(|v| self.side_of(v));
         let seat = |side: Side, n: &Option<(String, bool)>| -> Value {
             match (self.player(side), n) {
-                (Some(id), Some((name, claimed))) => json!({"name": name, "claimed": claimed, "online": online(id)}),
+                (Some(id), Some((name, claimed))) => {
+                    let bot = self.bot.is_some_and(|(s, _)| s == side);
+                    json!({"name": name, "claimed": claimed, "online": bot || online(id), "bot": bot})
+                }
                 _ => Value::Null,
             }
         };
@@ -411,6 +418,12 @@ impl Game {
             return Ok(None);
         };
         let moves: Vec<String> = moves.split_whitespace().map(String::from).collect();
+        let mut bot = None;
+        for (side, id) in [(Side::White, white), (Side::Black, black)] {
+            if let Some(level) = id.map(|id| crate::players::bot_level(conn, id)).transpose()?.flatten() {
+                bot = Some((side, level));
+            }
+        }
         Ok(Some(Game {
             id,
             creator,
@@ -427,6 +440,7 @@ impl Game {
             pos: Position::replay(&moves)?,
             draw_offer: None,
             rematch_offer: None,
+            bot,
         }))
     }
 }

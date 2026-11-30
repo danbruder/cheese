@@ -16,6 +16,7 @@ Backend (`src/`):
 - `chess.rs`: the rules (cozy-chess), SAN, endings, board encoding.
 - `hub.rs`: live rooms, presence, applying actions, flag timers.
 - `chat.rs`: in-game chat between the two players (spectators read).
+- `engine.rs`: the computer opponent (alpha-beta + piece-square tables, time-capped). Bots are `players` rows with `bot` = level; `hub::bot_turn` plays their moves, auto-declines or accepts draws, accepts rematches.
 - `db.rs` + `src/migrations/`: SQLite pools (one writer, readers, WAL) and
   versioned migrations.
 

@@ -59,6 +59,25 @@ pub fn new_session(conn: &Connection, player_id: i64) -> Result<String> {
     Ok(t)
 }
 
+/// The computer player for `level`, made the first time it's needed.
+pub fn bot(conn: &Connection, level: u8) -> Result<i64> {
+    let found: Option<i64> = conn.query_row("SELECT id FROM players WHERE bot = ?1", [level], |r| r.get(0)).optional()?;
+    if let Some(id) = found {
+        return Ok(id);
+    }
+    let now = now();
+    conn.execute(
+        "INSERT INTO players (name, bot, created_at, seen_at) VALUES (?1, ?2, ?3, ?3)",
+        params![crate::engine::level_name(level), level, now],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// The level of each of these players that is a computer.
+pub fn bot_level(conn: &Connection, id: i64) -> Result<Option<u8>> {
+    Ok(conn.query_row("SELECT bot FROM players WHERE id = ?1", [id], |r| r.get::<_, Option<u8>>(0)).optional()?.flatten())
+}
+
 /// A new guest and the session token for their cookie.
 pub fn create_guest(conn: &Connection) -> Result<(Player, String)> {
     let name = suggested_name();

@@ -47,6 +47,12 @@ pub enum Action {
     Typing,
 }
 
+enum Kind {
+    OfferDraw,
+    Rematch,
+    Other,
+}
+
 impl Hub {
     pub fn new(db: Db) -> Hub {
         Hub { db, rooms: Arc::default() }
@@ -74,6 +80,7 @@ impl Hub {
         let room = rooms.entry(id.to_string()).or_insert_with(|| Self::wrap(game)).clone();
         drop(rooms);
         self.arm(&room);
+        self.bot_turn(&room);
         Ok(Some(room))
     }
 
@@ -83,6 +90,7 @@ impl Hub {
         let id = game.id.clone();
         let room = Self::wrap(game);
         self.rooms.lock().unwrap().insert(id, room.clone());
+        self.bot_turn(&room);
         Ok(room)
     }
 
@@ -157,6 +165,11 @@ impl Hub {
         {
             let mut g = room.game.lock().unwrap();
             let before = g.clone();
+            let action_kind = match action {
+                Action::OfferDraw => Kind::OfferDraw,
+                Action::Rematch => Kind::Rematch,
+                _ => Kind::Other,
+            };
             let res = match action {
                 Action::Join => g.join(player).map(|_| ()),
                 Action::Move { uci } => g.play(player, &uci, now),
@@ -176,6 +189,24 @@ impl Hub {
                 }
                 return Err(e);
             }
+            if let Some((side, _)) = g.bot {
+                let bot = g.player(side).unwrap_or_default();
+                match action_kind {
+                    // The computer takes a draw only when it's worse off.
+                    Kind::OfferDraw if g.draw_offer == Some(side.other()) => {
+                        if g.pos.score_for(side) <= -150 {
+                            g.offer_draw(bot, now)?;
+                        } else {
+                            g.decline_draw(bot)?;
+                        }
+                    }
+                    // And always wants a rematch.
+                    Kind::Rematch if new_game.is_none() && g.rematch_offer == Some(side.other()) => {
+                        new_game = g.rematch(bot)?;
+                    }
+                    _ => {}
+                }
+            }
             if let Some(n) = &new_game {
                 n.save(&self.db.write())?;
             }
@@ -183,7 +214,9 @@ impl Hub {
         }
         if let Some(n) = new_game {
             let id = n.id.clone();
-            self.rooms.lock().unwrap().insert(id, Self::wrap(n));
+            let next = Self::wrap(n);
+            self.rooms.lock().unwrap().insert(id, next.clone());
+            self.bot_turn(&next);
         }
         self.changed(room);
         Ok(())
@@ -201,6 +234,47 @@ impl Hub {
     fn changed(&self, room: &Arc<Room>) {
         let _ = room.tx.send(());
         self.arm(room);
+        self.bot_turn(room);
+    }
+
+    /// If it's the computer's move, thinks (off the async threads) and plays
+    /// it, unless the game moved on in the meantime.
+    fn bot_turn(&self, room: &Arc<Room>) {
+        let (side, level, bot, pos) = {
+            let g = room.game.lock().unwrap();
+            let Some((side, level)) = g.bot else { return };
+            if g.status != crate::game::Status::Active || g.pos.turn() != side {
+                return;
+            }
+            (side, level, g.player(side).unwrap_or_default(), g.pos.clone())
+        };
+        let (hub, room) = (self.clone(), room.clone());
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let plies = pos.moves.len();
+            let Ok(Some(uci)) = tokio::task::spawn_blocking(move || pos.engine_move(level)).await else { return };
+            // Don't answer instantly: a beat feels like a player.
+            let beat = std::time::Duration::from_millis(450);
+            if let Some(rest) = beat.checked_sub(started.elapsed()) {
+                tokio::time::sleep(rest).await;
+            }
+            let played = {
+                let mut g = room.game.lock().unwrap();
+                if g.pos.moves.len() != plies || g.pos.turn() != side || g.status != crate::game::Status::Active {
+                    return;
+                }
+                match g.play(bot, &uci, now_ms()) {
+                    Ok(()) => g.save(&hub.db.write()).map_err(|e| tracing::error!(error = %e, "saving the computer's move")).is_ok(),
+                    Err(e) => {
+                        tracing::error!(error = %e, %uci, "the computer's move was refused");
+                        false
+                    }
+                }
+            };
+            if played {
+                hub.changed(&room);
+            }
+        });
     }
 
     /// Wakes up when the running clock would run out, and ends the game on
@@ -271,5 +345,49 @@ mod tests {
         let v = hub.view(&room, Some(b));
         assert_eq!(v["you"], "black");
         assert_eq!(v["reason"], "timeout");
+    }
+
+    #[tokio::test]
+    async fn the_computer_answers_and_rematches() {
+        let db = Db::temp();
+        let hub = Hub::new(db.clone());
+        let (me, bot) = {
+            let c = db.write();
+            (players::create_guest(&c).unwrap().0.id, players::bot(&c, 2).unwrap())
+        };
+        assert_eq!(players::bot(&db.write(), 2).unwrap(), bot, "one player per level");
+        // The computer has white, so it opens on its own.
+        let mut g = Game::new(me, Side::Black, None);
+        g.join(bot).unwrap();
+        g.bot = Some((Side::White, 2));
+        let room = hub.create(g).unwrap();
+        let mut rx = room.tx.subscribe();
+        let wait_for = |plies: usize| {
+            let room = room.clone();
+            async move {
+                while room.game.lock().unwrap().pos.moves.len() < plies {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait_for(1)).await.expect("computer opened");
+        let reply = room.game.lock().unwrap().pos.legal_moves()[0].clone();
+        hub.act(&room, me, Action::Move { uci: reply }).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait_for(3)).await.expect("computer answered");
+        let _ = rx.try_recv();
+        // Loaded again from the database, it still knows who the computer is.
+        let id = room.game.lock().unwrap().id.clone();
+        let saved = Game::load(&db.read(), &id).unwrap().unwrap();
+        assert_eq!(saved.bot, Some((Side::White, 2)));
+        assert_eq!(hub.view(&room, Some(me))["white"]["bot"], true);
+        // Draws: it declines while it isn't losing.
+        hub.act(&room, me, Action::OfferDraw).unwrap();
+        assert_eq!(room.game.lock().unwrap().draw_offer, None);
+        hub.act(&room, me, Action::Resign).unwrap();
+        hub.act(&room, me, Action::Rematch).unwrap();
+        let next = room.game.lock().unwrap().rematch_id.clone().expect("rematch made at once");
+        let n = hub.room(&next).unwrap().unwrap();
+        assert_eq!(n.game.lock().unwrap().bot, Some((Side::Black, 2)));
+        assert_eq!(n.game.lock().unwrap().white, Some(me));
     }
 }

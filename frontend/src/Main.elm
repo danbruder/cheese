@@ -280,6 +280,7 @@ type Msg
     | PickClock String
     | PickColor String
     | Create
+    | CreateBot Int
     | Created (Result String String)
     | WsMessage D.Value
     | GotGame Game Time.Posix
@@ -373,7 +374,10 @@ update msg model =
             ( { model | color = c }, Cmd.none )
 
         Create ->
-            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color } Created )
+            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Nothing } Created )
+
+        CreateBot level ->
+            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Just level } Created )
 
         Created (Ok id) ->
             ( { model | creating = False }, Nav.pushUrl model.key ("/g/" ++ id) )
@@ -1308,6 +1312,21 @@ viewNewGame model =
               else
                 text "Start game"
             ]
+        , div [ class "vs-computer" ]
+            [ span [ class "vs-label" ] [ text "or play the computer" ]
+            , div [ class "level-row" ]
+                (botLevels
+                    |> List.map
+                        (\( level, name, hint ) ->
+                            button [ class "level-btn", E.onClick (CreateBot level), A.disabled (model.creating || model.me == Nothing), A.title ("Play " ++ name) ]
+                                [ span [ class "level-meter", A.attribute "aria-hidden" "true" ]
+                                    (List.range 1 3 |> List.map (\i -> span [ classList [ ( "on", i <= level ) ] ] []))
+                                , span [ class "level-name" ] [ text name ]
+                                , span [ class "level-hint" ] [ text hint ]
+                                ]
+                        )
+                )
+            ]
         , div [ class "options" ]
             [ span [ class "tc-group-name" ] [ text "Clock" ]
             , div [ class "tc-row" ]
@@ -1345,6 +1364,11 @@ viewNewGame model =
                 )
             ]
         ]
+
+
+botLevels : List ( Int, String, String )
+botLevels =
+    [ ( 1, "Mild", "Easy" ), ( 2, "Sharp", "Medium" ), ( 3, "Extra sharp", "Hard" ) ]
 
 
 gameSummary : Model -> String
@@ -1603,6 +1627,11 @@ shownBoard p g =
             liveBoard p g
 
 
+vsComputer : Game -> Bool
+vsComputer g =
+    List.any (Maybe.map .bot >> Maybe.withDefault False) [ g.white, g.black ]
+
+
 seatOf : Game -> String -> Maybe Api.Seat
 seatOf g side =
     if side == "white" then
@@ -1663,14 +1692,25 @@ playerBar model p g side caps =
             Just s ->
                 div [ class "player-id" ]
                     [ span [ class "avatar-wrap" ]
-                        [ avatar s.name
-                        , span [ classList [ ( "presence", True ), ( "on", s.online ) ], A.title (if s.online then "Here now" else "Away") ] []
+                        [ if s.bot then
+                            span [ class "avatar avatar-bot" ] [ img [ A.src "/assets/icon.svg", A.alt "" ] [] ]
+
+                          else
+                            avatar s.name
+                        , if s.bot then
+                            text ""
+
+                          else
+                            span [ classList [ ( "presence", True ), ( "on", s.online ) ], A.title (if s.online then "Here now" else "Away") ] []
                         ]
                     , div [ class "player-text" ]
                         [ div [ class "player-name" ]
                             [ text s.name
                             , if you then
                                 span [ class "you-tag" ] [ text "you" ]
+
+                              else if s.bot then
+                                span [ class "you-tag bot-tag" ] [ text "computer" ]
 
                               else
                                 text ""
@@ -2223,6 +2263,9 @@ statusLine p g =
             else if g.you == Nothing then
                 ( capitalize g.turn ++ " to move", "watch" )
 
+            else if Maybe.map .bot (seatOf g g.turn) == Just True then
+                ( seatName (seatOf g g.turn) "The computer" ++ " is thinking", "them" )
+
             else
                 ( "Waiting for " ++ seatName (seatOf g g.turn) "them", "them" )
 
@@ -2264,7 +2307,7 @@ viewPanel model p g =
 
 viewChat : Int -> PlayState -> Game -> Html Msg
 viewChat now p g =
-    if g.you == Nothing && List.isEmpty g.chat then
+    if (g.you == Nothing && List.isEmpty g.chat) || vsComputer g then
         text ""
 
     else

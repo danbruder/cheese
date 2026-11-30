@@ -75,6 +75,9 @@ struct NameIn {
 struct CreateIn {
     clock: String,
     color: String,
+    /// Set to play the computer at this level.
+    #[serde(default)]
+    level: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +111,16 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
         "createGame" => {
             let b: CreateIn = parse(body)?;
             let tc = TimeControl::parse(&b.clock)?;
-            let g = Game::new(me, game::pick_side(&b.color), tc);
+            let side = game::pick_side(&b.color);
+            let mut g = Game::new(me, side, tc);
+            if let Some(level) = b.level {
+                if !crate::engine::LEVELS.iter().any(|(l, _)| *l == level) {
+                    return Err(oops("Pick a computer level."));
+                }
+                let bot = players::bot(&app.db.write(), level)?;
+                g.join(bot)?;
+                g.bot = Some((side.other(), level));
+            }
             let id = g.id.clone();
             app.hub.create(g)?;
             Ok(json!({"id": id}))

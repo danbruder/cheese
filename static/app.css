@@ -891,3 +891,32 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 @keyframes ctoast-fade { 0%, 100% { opacity: 0; } 8%, 78% { opacity: 1; } }
 .bar-dots { margin-left: 8px; vertical-align: middle; animation: pop 0.3s var(--spring) both; }
 .bar-dots span { width: 5px; height: 5px; }
+
+/* Play the computer: three levels under the big button. */
+.vs-computer { display: grid; gap: 9px; margin-top: 16px; }
+.vs-label {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 0.78rem; font-weight: 600; color: var(--faint); letter-spacing: 0.04em;
+}
+.vs-label::before, .vs-label::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.level-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.level-btn {
+  display: grid; justify-items: center; gap: 3px;
+  padding: 11px 6px 10px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  transition: transform 0.15s var(--ease), background 0.15s, border-color 0.15s;
+}
+.level-btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--line-2); transform: translateY(-1px); }
+.level-btn:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+.level-btn:disabled { opacity: 0.55; cursor: default; }
+.level-meter { display: flex; gap: 3px; margin-bottom: 3px; }
+.level-meter span { width: 14px; height: 5px; border-radius: 3px; background: var(--surface-3); }
+.level-meter span.on { background: var(--gold); box-shadow: 0 0 8px rgba(244, 185, 66, 0.35); }
+.level-name { font-weight: 600; font-size: 0.92rem; white-space: nowrap; }
+.level-hint { font-size: 0.72rem; color: var(--faint); }
+.bot-tag { color: var(--gold); opacity: 0.8; }
+.avatar-bot { display: grid; place-items: center; background: var(--surface-3); }
+.avatar-bot img { width: 70%; height: 70%; }

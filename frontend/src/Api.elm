@@ -69,6 +69,7 @@ type alias Seat =
     { name : String
     , claimed : Bool
     , online : Bool
+    , bot : Bool
     }
 
 
@@ -184,7 +185,11 @@ summaryDecoder =
 
 seatDecoder : Decoder Seat
 seatDecoder =
-    D.map3 Seat (D.field "name" D.string) (D.field "claimed" D.bool) (D.field "online" D.bool)
+    D.map4 Seat
+        (D.field "name" D.string)
+        (D.field "claimed" D.bool)
+        (D.field "online" D.bool)
+        (D.oneOf [ D.field "bot" D.bool, D.succeed False ])
 
 
 clockDecoder : Decoder Clock
@@ -312,9 +317,18 @@ setName name =
     rpc "setName" (E.object [ ( "name", E.string name ) ]) playerField
 
 
-createGame : { clock : String, color : String } -> (Result String String -> msg) -> Cmd msg
-createGame { clock, color } =
-    rpc "createGame" (E.object [ ( "clock", E.string clock ), ( "color", E.string color ) ]) (D.field "id" D.string)
+{-| A new game. With a level, the computer takes the other seat.
+-}
+createGame : { clock : String, color : String, level : Maybe Int } -> (Result String String -> msg) -> Cmd msg
+createGame { clock, color, level } =
+    rpc "createGame"
+        (E.object
+            [ ( "clock", E.string clock )
+            , ( "color", E.string color )
+            , ( "level", level |> Maybe.map E.int |> Maybe.withDefault E.null )
+            ]
+        )
+        (D.field "id" D.string)
 
 
 credentials : String -> String -> E.Value

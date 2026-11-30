@@ -103,6 +103,17 @@ impl Position {
         Ok(p)
     }
 
+    /// The computer's move at `level`, in standard UCI.
+    pub fn engine_move(&self, level: u8) -> Option<String> {
+        crate::engine::best_move(&self.board, &self.hashes, level).map(|mv| display_uci_move(&self.board, mv).to_string())
+    }
+
+    /// A quick score for `side`, in centipawns.
+    pub fn score_for(&self, side: Side) -> i32 {
+        let s = crate::engine::evaluate(&self.board);
+        if side == self.turn() { s } else { -s }
+    }
+
     pub fn turn(&self) -> Side {
         Side::of(self.board.side_to_move())
     }

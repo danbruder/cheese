@@ -7,6 +7,7 @@ mod app;
 mod chat;
 mod chess;
 mod db;
+mod engine;
 mod game;
 mod hub;
 mod players;
