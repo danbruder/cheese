@@ -64,5 +64,6 @@ deploy, except mid-game.
 | `PORT` | 8080 |
 | `INSECURE_COOKIES` | Set to drop `Secure` from the cookie when serving plain http |
 
-Chess pieces are Colin M.L. Burnett's set (`static/pieces/`), used under
-its BSD/GPL/GFDL licence.
+Chess pieces are Armando Hernandez Marroquin's Merida set (`static/pieces/`, as
+shipped by lichess), used under
+the GPLv2+.

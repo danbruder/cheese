@@ -43,7 +43,7 @@ html, body {
   margin: 0;
   /* No double-tap zoom anywhere (quick taps on the board triggered it). */
   touch-action: manipulation;
-  /* Nothing scrolls sideways, ever (the tilted board's shadow included). */
+  /* Nothing scrolls sideways, ever (the board's shadow included). */
   overflow-x: clip;
   max-width: 100%;
   min-height: 100%;
@@ -363,7 +363,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 /* ------------------------------------------------------------ play */
 
 .play {
-  --board: min(calc(100vw - 28px), calc((100dvh - 240px) / 0.9), 800px);
+  --board: min(calc(100vw - 28px), calc(100dvh - 240px), 760px);
   display: grid;
   grid-template-columns: auto minmax(280px, 340px);
   justify-content: center;
@@ -416,55 +416,29 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .clock.low:not(.running) { background: rgba(238, 107, 93, 0.18); color: var(--red); box-shadow: none; }
 @keyframes breathe { 50% { box-shadow: 0 0 0 6px rgba(238, 107, 93, 0.18); } }
 
-/* 2.5D: the board leans back in perspective and the pieces stand up on
-   it. --tilt-deg is read by index.html to map pointer positions back onto
-   the board's plane, so keep it a plain number. */
+/* A flat board with a wooden rim and a soft shadow. */
 .board-frame {
-  /* The tilted board leaves margins inside the frame: taps there must not zoom either. */
+  /* Taps around the board must not zoom either. */
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
-  --tilt-deg: 26;
   position: relative;
   width: var(--board);
-  height: calc(var(--board) * 0.9);
-  perspective: calc(var(--board) * 2.6);
-  perspective-origin: 50% 50%;
+  height: var(--board);
 }
 
 .board {
-  /* 88% of the column wide, so the near edge (bigger in perspective) still
-     fits, and placed so the leaning board sits centred in its frame. */
   position: absolute;
-  left: calc(var(--board) * 0.06);
-  top: 0;
-  width: calc(var(--board) * 0.88);
-  height: calc(var(--board) * 0.88);
-  transform: rotateX(calc(var(--tilt-deg) * 1deg));
-  transform-style: preserve-3d;
+  inset: 0;
+  border-radius: 8px;
+  box-shadow:
+    0 0 0 calc(var(--board) * 0.008) #6b4a2c,
+    0 0 0 calc(var(--board) * 0.011) #3b2817,
+    0 calc(var(--board) * 0.02) calc(var(--board) * 0.06) rgba(0, 0, 0, 0.55);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-}
-/* The wooden edge facing you, and a soft shadow on the table. */
-.board::before {
-  content: "";
-  position: absolute;
-  left: 0; right: 0; top: 100%;
-  height: calc(var(--board) * 0.035);
-  transform-origin: top;
-  transform: rotateX(-90deg);
-  background: linear-gradient(180deg, #8a6440, #5b3f25);
-  border-radius: 0 0 6px 6px;
-}
-.board-shadow {
-  position: absolute;
-  inset: 4% 2% -2%;
-  border-radius: 14px;
-  background: rgba(0, 0, 0, 0.6);
-  filter: blur(26px);
-  transform: translateZ(-2px);
 }
 .skeleton-board {
   background: repeating-conic-gradient(var(--sq-dark) 0 25%, var(--sq-light) 0 50%) 0 0 / 25% 25%;
@@ -479,13 +453,13 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   border-radius: 6px;
   overflow: hidden;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
-  /* Light from the top: the far rows a touch brighter. */
 }
+/* A faint sheen across the wood. */
 .squares::after {
   content: "";
   position: absolute; inset: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(255, 245, 225, 0.10), rgba(0, 0, 0, 0.10));
+  background: linear-gradient(160deg, rgba(255, 245, 225, 0.08), rgba(0, 0, 0, 0.06));
 }
 .sq { position: relative; background: var(--sq-dark); }
 .sq.light { background: var(--sq-light); }
@@ -531,30 +505,26 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .sq .coord { color: var(--sq-light); }
 .sq.light .coord { color: var(--sq-dark); }
 
-.pieces { position: absolute; inset: 0; pointer-events: none; transform-style: preserve-3d; }
-/* Each piece stands up off its square: rotated back by the tilt about its
-   base, a little taller than the square, with a contact shadow. */
+.pieces { position: absolute; inset: 0; pointer-events: none; }
 .piece {
-  --stand: rotateX(calc(var(--tilt-deg) * -1deg));
   position: absolute;
   left: 0; top: 0;
   width: 12.5%; height: 12.5%;
-  background-size: 100%;
-  background-position: 50% 100%;
+  background-size: 92%;
+  background-position: 50% 50%;
   background-repeat: no-repeat;
-  transform-origin: 50% 88%;
-  transform: translate(calc(var(--x) * 100%), calc(var(--y) * 100%)) var(--stand) scale(1.12);
+  transform: translate(calc(var(--x) * 100%), calc(var(--y) * 100%));
   will-change: transform;
-  filter: drop-shadow(0 calc(var(--board) * 0.006) calc(var(--board) * 0.004) rgba(0, 0, 0, 0.35));
+  filter: drop-shadow(0 calc(var(--board) * 0.004) calc(var(--board) * 0.003) rgba(0, 0, 0, 0.3));
 }
 .board.interactive .piece.movable { cursor: grab; }
-.piece.arrive { animation: arrive 0.22s var(--ease); }
-@keyframes arrive { from { transform: translate(calc(var(--fx) * 100%), calc(var(--fy) * 100%)) var(--stand) translateY(-14%) scale(1.12); } }
+.piece.arrive { animation: arrive 0.2s var(--ease); }
+@keyframes arrive { from { transform: translate(calc(var(--fx) * 100%), calc(var(--fy) * 100%)); } }
 .piece.dragging {
   z-index: 10;
   cursor: grabbing;
-  transform: translate(calc(var(--x) * 100%), calc(var(--y) * 100%)) var(--stand) translateY(-22%) scale(1.22);
-  filter: drop-shadow(0 calc(var(--board) * 0.03) calc(var(--board) * 0.012) rgba(0, 0, 0, 0.4));
+  transform: translate(calc(var(--x) * 100%), calc(var(--y) * 100%)) scale(1.15);
+  filter: drop-shadow(0 calc(var(--board) * 0.02) calc(var(--board) * 0.01) rgba(0, 0, 0, 0.4));
 }
 
 .promo-scrim { position: absolute; inset: 0; z-index: 20; background: rgba(10, 9, 8, 0.55); backdrop-filter: blur(2px); }
@@ -657,7 +627,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .panel {
   display: flex; flex-direction: column;
   gap: 12px;
-  height: calc(var(--board) * 0.9 + 124px);
+  height: calc(var(--board) + 124px);
   min-height: 420px;
   padding: 16px;
   border-radius: var(--r);
@@ -836,7 +806,6 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 @media (max-width: 560px) {
   .main { padding-left: 10px; padding-right: 10px; }
   .play { --board: calc(100vw - 20px); gap: 12px; }
-  .board-frame { --tilt-deg: 20; }
   .overlay { border-radius: 6px; padding: 4%; }
   .clock { min-width: 92px; font-size: 1.3rem; padding: 6px 12px; }
   .save-link { display: none; }
