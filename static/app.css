@@ -685,7 +685,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .moves-empty { margin: auto; padding: 24px; text-align: center; color: var(--faint); font-size: 0.9rem; }
 .moves-end { overflow-anchor: auto; height: 1px; }
 
-.nav-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.nav-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .nav-btn {
   min-height: 40px;
   border-radius: 10px;
@@ -889,3 +889,48 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .bot-tag { color: var(--gold); opacity: 0.8; }
 .avatar-bot { display: grid; place-items: center; background: var(--surface-3); }
 .avatar-bot img { width: 70%; height: 70%; }
+
+/* Piece sets: a little board per set, on the home page and in a sheet. */
+.piece-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.piece-tile {
+  display: grid; justify-items: center; gap: 6px;
+  padding: 8px 6px 9px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  transition: transform 0.15s var(--ease), border-color 0.15s, background 0.15s;
+}
+.piece-tile:hover { background: var(--surface-3); border-color: var(--line-2); transform: translateY(-1px); }
+.piece-tile.on { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold), 0 6px 20px rgba(244, 185, 66, 0.18); }
+.tile-board { display: grid; grid-template-columns: repeat(2, 1fr); width: 64px; height: 64px; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4); }
+.tile-sq { display: grid; place-items: center; background: var(--sq-dark); }
+.tile-sq.light { background: var(--sq-light); }
+.tile-sq img { width: 92%; height: 92%; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3)); }
+.piece-tile.on .tile-sq img { animation: wiggle 0.5s var(--spring); }
+@keyframes wiggle { 30% { transform: rotate(-8deg) scale(1.08); } 60% { transform: rotate(6deg); } }
+.tile-name { font-size: 0.78rem; font-weight: 600; text-align: center; line-height: 1.15; }
+.piece-tile.on .tile-name { color: var(--gold); }
+
+.sheet-wrap { position: fixed; inset: 0; z-index: 70; display: grid; place-items: end center; }
+@media (min-width: 700px) { .sheet-wrap { place-items: center; } }
+.sheet-scrim { position: absolute; inset: 0; background: rgba(10, 9, 8, 0.55); backdrop-filter: blur(3px); animation: fade 0.2s both; }
+@keyframes fade { from { opacity: 0; } }
+.sheet {
+  position: relative;
+  width: min(560px, 100vw);
+  max-height: 86dvh; overflow: auto;
+  padding: 18px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  border-radius: 22px 22px 0 0;
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.5);
+  animation: sheet-up 0.32s var(--spring) both;
+}
+@media (min-width: 700px) { .sheet { border-radius: 22px; } }
+@keyframes sheet-up { from { transform: translateY(40px); opacity: 0; } }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; }
+.sheet-head h2 { font-size: 1.4rem; }
+.sheet-sub { margin: 4px 0 14px; min-height: 1.2em; }
+.sheet-close { width: 36px; height: 36px; border-radius: 50%; background: var(--surface-2); font-size: 1.4rem; color: var(--muted); }
+.sheet-close:hover { background: var(--surface-3); color: var(--text); }

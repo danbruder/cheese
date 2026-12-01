@@ -64,6 +64,21 @@ deploy, except mid-game.
 | `PORT` | 8080 |
 | `INSECURE_COOKIES` | Set to drop `Secure` from the cookie when serving plain http |
 
-Chess pieces are Armando Hernandez Marroquin's Merida set (`static/pieces/`, as
-shipped by lichess), used under
-the GPLv2+.
+Piece sets live in `static/pieces/<set>/` (copied from lichess, which lists
+their sources and licences in its COPYING.md):
+
+| Set | Source | Licence |
+| --- | --- | --- |
+| classic | Merida, Armando Hernandez Marroquin | GPLv2+ |
+| cheese | RhosGFX, recoloured here | CC0 1.0 |
+| toybox | RhosGFX | CC0 1.0 |
+| storybook | Fantasy, Maurizio Monge | MIT |
+| crystal | Spatial, Maurizio Monge | MIT |
+| celtic | Celtic, Maurizio Monge | MIT |
+| papercut | Papercut, Nikolay Anzarov | CC BY 4.0 |
+| blocks | Totoy, Kosal Sen | CC BY 4.0 |
+| glyphs | Kiwen-suwi, neverRare | CC BY 4.0 |
+| abstract | Shapes, flugsio | CC BY-SA 4.0 |
+
+Adding a set: drop the twelve SVGs (`wK.svg` … `bP.svg`) in a new folder and
+add it to `pieceSets` in `Main.elm`; release builds embed every folder.

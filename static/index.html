@@ -23,14 +23,19 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap">
   <meta name="cheese-build" content="__BUILD__">
   <link rel="stylesheet" href="/assets/app.css?v=__BUILD__">
-  <link rel="preload" as="image" href="/assets/pieces/wP.svg">
+  <link rel="preload" as="image" href="/assets/pieces/classic/wP.svg">
   <script src="/assets/main.js?v=__BUILD__" defer></script>
 </head>
 <body>
   <noscript>Cheese needs JavaScript to run.</noscript>
   <script>
     addEventListener("DOMContentLoaded", function () {
-      var app = Elm.Main.init({ flags: { origin: location.origin } });
+      var savedPieces = "classic";
+      try { savedPieces = localStorage.getItem("cheese-pieces") || "classic"; } catch (e) {}
+      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces } });
+      app.ports.savePieces.subscribe(function (set) {
+        try { localStorage.setItem("cheese-pieces", set); } catch (e) {}
+      });
 
       // ---- Board pointer positions. Elm can't measure elements inside an
       // event decoder, so tag each pointer event that starts on the board

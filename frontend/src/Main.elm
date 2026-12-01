@@ -49,6 +49,11 @@ port sound : String -> Cmd msg
 port checkVersion : () -> Cmd msg
 
 
+{-| Remembers the piece set in this browser.
+-}
+port savePieces : String -> Cmd msg
+
+
 main : Program Flags Model Msg
 main =
     Browser.application
@@ -66,7 +71,7 @@ main =
 
 
 type alias Flags =
-    { origin : String }
+    { origin : String, pieces : String }
 
 
 type Route
@@ -92,6 +97,8 @@ route url =
 type alias Model =
     { key : Nav.Key
     , origin : String
+    , pieces : String
+    , piecesOpen : Bool
     , route : Route
     , now : Int
     , me : Maybe Api.Me
@@ -193,6 +200,13 @@ init flags url key =
         model =
             { key = key
             , origin = flags.origin
+            , pieces =
+                if List.any (\s -> s.id == flags.pieces) pieceSets then
+                    flags.pieces
+
+                else
+                    "classic"
+            , piecesOpen = False
             , route = Home
             , now = 0
             , me = Nothing
@@ -293,6 +307,8 @@ type Msg
     | Send String
     | Resign
     | Flip
+    | PickPieces String
+    | TogglePieces
     | ViewPly (Maybe Int)
     | Step Int
     | KeyDown String
@@ -471,6 +487,12 @@ update msg model =
                 Nothing ->
                     ( model, Cmd.none )
 
+        PickPieces set ->
+            ( { model | pieces = set }, savePieces set )
+
+        TogglePieces ->
+            ( { model | piecesOpen = not model.piecesOpen }, Cmd.none )
+
         Flip ->
             ( mapPlay (\p -> { p | flip = not p.flip }) model, Cmd.none )
 
@@ -495,7 +517,11 @@ update msg model =
                     ( mapPlay (\p -> { p | viewing = Nothing }) model, Cmd.none )
 
                 "Escape" ->
-                    ( mapPlay (\p -> { p | selected = Nothing, promotion = Nothing, confirmResign = False }) model, Cmd.none )
+                    if model.piecesOpen then
+                        ( { model | piecesOpen = False }, Cmd.none )
+
+                    else
+                        ( mapPlay (\p -> { p | selected = Nothing, promotion = Nothing, confirmResign = False }) model, Cmd.none )
 
                 "f" ->
                     ( mapPlay (\p -> { p | flip = not p.flip }) model, Cmd.none )
@@ -1354,16 +1380,104 @@ viewNewGame model =
                         (\( v, label, piece ) ->
                             button [ classList [ ( "color-btn", True ), ( "on", model.color == v ) ], E.onClick (PickColor v), A.title label ]
                                 [ if piece == "" then
-                                    span [ class "half-king" ] [ img [ A.src "/assets/pieces/wK.svg", A.alt "" ] [], img [ A.src "/assets/pieces/bK.svg", A.alt "" ] [] ]
+                                    span [ class "half-king" ] [ img [ A.src (pieceSrc model.pieces "wK"), A.alt "" ] [], img [ A.src (pieceSrc model.pieces "bK"), A.alt "" ] [] ]
 
                                   else
-                                    img [ A.src ("/assets/pieces/" ++ piece ++ ".svg"), A.alt "" ] []
+                                    img [ A.src (pieceSrc model.pieces piece), A.alt "" ] []
                                 , span [] [ text label ]
                                 ]
                         )
                 )
+            , span [ class "tc-group-name" ] [ text "Pieces" ]
+            , viewPieceTiles model
             ]
         ]
+
+
+-- PIECES
+
+
+type alias PieceSet =
+    { id : String, name : String, note : String }
+
+
+{-| Every set in static/pieces/, in the order the picker shows them.
+-}
+pieceSets : List PieceSet
+pieceSets =
+    [ { id = "classic", name = "Classic", note = "Merida, the club favourite" }
+    , { id = "cheese", name = "Cheddar & Gouda", note = "Our own: cheddar against red wax" }
+    , { id = "toybox", name = "Toy box", note = "Chunky painted wood" }
+    , { id = "storybook", name = "Storybook", note = "Castles, crosiers and crowns" }
+    , { id = "crystal", name = "Crystal", note = "Cut glass and spikes" }
+    , { id = "celtic", name = "Celtic", note = "Tall, carved and calm" }
+    , { id = "papercut", name = "Papercut", note = "Folded paper shadows" }
+    , { id = "blocks", name = "Blocks", note = "Stamped like a woodcut" }
+    , { id = "glyphs", name = "Glyphs", note = "Tiny pictograms" }
+    , { id = "abstract", name = "Abstract", note = "Shapes only. Good luck" }
+    ]
+
+
+pieceSrc : String -> String -> String
+pieceSrc set code =
+    "/assets/pieces/" ++ set ++ "/" ++ code ++ ".svg"
+
+
+viewPieceTiles : Model -> Html Msg
+viewPieceTiles model =
+    div [ class "piece-tiles", A.attribute "role" "radiogroup", A.attribute "aria-label" "Piece set" ]
+        (pieceSets
+            |> List.map
+                (\ps ->
+                    button
+                        [ classList [ ( "piece-tile", True ), ( "on", model.pieces == ps.id ) ]
+                        , E.onClick (PickPieces ps.id)
+                        , A.attribute "role" "radio"
+                        , A.attribute "aria-checked"
+                            (if model.pieces == ps.id then
+                                "true"
+
+                             else
+                                "false"
+                            )
+                        , A.title ps.note
+                        ]
+                        [ span [ class "tile-board" ]
+                            (List.indexedMap
+                                (\i code ->
+                                    span [ classList [ ( "tile-sq", True ), ( "light", modBy 2 i == 0 ) ] ]
+                                        [ img [ A.src (pieceSrc ps.id code), A.alt "", A.attribute "loading" "lazy" ] [] ]
+                                )
+                                [ "wN", "bQ", "bK", "wB" ]
+                            )
+                        , span [ class "tile-name" ] [ text ps.name ]
+                        ]
+                )
+        )
+
+
+viewPiecesSheet : Model -> Html Msg
+viewPiecesSheet model =
+    if model.piecesOpen then
+        div [ class "sheet-wrap" ]
+            [ div [ class "sheet-scrim", E.onClick TogglePieces ] []
+            , div [ class "sheet", A.attribute "role" "dialog", A.attribute "aria-label" "Pick your pieces" ]
+                [ div [ class "sheet-head" ]
+                    [ h2 [] [ text "Pieces" ]
+                    , button [ class "sheet-close", E.onClick TogglePieces, A.attribute "aria-label" "Close" ] [ text "×" ]
+                    ]
+                , p [ class "muted sheet-sub" ] [ text (currentNote model) ]
+                , viewPieceTiles model
+                ]
+            ]
+
+    else
+        text ""
+
+
+currentNote : Model -> String
+currentNote model =
+    pieceSets |> List.filter (\ps -> ps.id == model.pieces) |> List.head |> Maybe.map .note |> Maybe.withDefault ""
 
 
 botLevels : List ( Int, String, String )
@@ -1412,12 +1526,12 @@ viewGames model =
                         [ h2 [] [ text "Your games" ]
                         , span [ class "muted" ] [ text (String.fromInt (List.length me.games) ++ " games") ]
                         ]
-                    , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary i g )) me.games)
+                    , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary model.pieces i g )) me.games)
                     ]
 
 
-viewSummary : Int -> Api.Summary -> Html Msg
-viewSummary i g =
+viewSummary : String -> Int -> Api.Summary -> Html Msg
+viewSummary set i g =
     let
         ( opponent, opponentLabel ) =
             if g.you == "white" then
@@ -1430,7 +1544,7 @@ viewSummary i g =
             summaryBadge g
     in
     a [ class "game-card", A.href ("/g/" ++ g.id), vars [ ( "--i", String.fromInt (min i 12) ) ] ]
-        [ miniBoard g.board (g.you == "black")
+        [ miniBoard set g.board (g.you == "black")
         , div [ class "game-card-body" ]
             [ div [ class "game-card-top" ]
                 [ span [ class ("badge " ++ badgeClass) ] [ text badge ]
@@ -1498,8 +1612,8 @@ summaryBadge g =
                     ( "Ended", "badge-draw" )
 
 
-miniBoard : String -> Bool -> Html msg
-miniBoard board flipped =
+miniBoard : String -> String -> Bool -> Html msg
+miniBoard set board flipped =
     let
         squares =
             List.range 0 63
@@ -1525,7 +1639,7 @@ miniBoard board flipped =
                         div [ classList [ ( "mini-sq", True ), ( "light", light ) ] ]
                             [ case Chess.pieceAt board sq of
                                 Just c ->
-                                    img [ A.src ("/assets/pieces/" ++ Chess.pieceFile c ++ ".svg"), A.alt "" ] []
+                                    img [ A.src (pieceSrc set (Chess.pieceFile c)), A.alt "" ] []
 
                                 Nothing ->
                                     text ""
@@ -1574,7 +1688,7 @@ viewPlay model p =
                 [ div [ class "board-col" ]
                     [ playerBar model p g topSide caps
                     , div [ class "board-frame" ]
-                        [ viewBoard p g board bottomBlack
+                        [ viewBoard model.pieces p g board bottomBlack
                         , viewOverlay model p g
                         , if p.connected then
                             text ""
@@ -1586,6 +1700,7 @@ viewPlay model p =
                     ]
                 , viewPanel model p g
                 , viewChatToast model.now p
+                , viewPiecesSheet model
                 ]
 
 
@@ -1721,7 +1836,7 @@ playerBar model p g side caps =
                                 text ""
                             ]
                         , div [ class "captured" ]
-                            (List.map (\c -> img [ class "cap", A.src ("/assets/pieces/" ++ Chess.pieceFile c ++ ".svg"), A.alt "" ] []) taken
+                            (List.map (\c -> img [ class "cap", A.src (pieceSrc model.pieces (Chess.pieceFile c)), A.alt "" ] []) taken
                                 ++ [ if lead > 0 then
                                         span [ class "lead" ] [ text ("+" ++ String.fromInt lead) ]
 
@@ -1761,8 +1876,8 @@ playerBar model p g side caps =
         ]
 
 
-viewBoard : PlayState -> Game -> String -> Bool -> Html Msg
-viewBoard p g board flipped =
+viewBoard : String -> PlayState -> Game -> String -> Bool -> Html Msg
+viewBoard set p g board flipped =
     let
         live =
             p.viewing == Nothing
@@ -1953,7 +2068,7 @@ viewBoard p g board flipped =
                                             , ( "arrive", arrive )
                                             , ( "movable", live && canMove p g && Just (Chess.pieceColor c) == g.you )
                                             ]
-                                         , vars (( "background-image", "url(/assets/pieces/" ++ Chess.pieceFile c ++ ".svg)" ) :: style)
+                                         , vars (( "background-image", "url(" ++ pieceSrc set (Chess.pieceFile c) ++ ")" ) :: style)
                                          ]
                                         )
                                         []
@@ -1974,7 +2089,7 @@ viewBoard p g board flipped =
         , Keyed.node "div" [ class "pieces" ] pieceLayer
         , case p.promotion of
             Just ( _, to ) ->
-                viewPromotion g to flipped
+                viewPromotion set g to flipped
 
             Nothing ->
                 text ""
@@ -1987,8 +2102,8 @@ pointDecoder toMsg prevent =
         |> D.map (\pt -> { message = toMsg pt, stopPropagation = False, preventDefault = prevent })
 
 
-viewPromotion : Game -> Int -> Bool -> Html Msg
-viewPromotion g to flipped =
+viewPromotion : String -> Game -> Int -> Bool -> Html Msg
+viewPromotion set g to flipped =
     let
         color =
             if g.you == Just "black" then
@@ -2014,7 +2129,7 @@ viewPromotion g to flipped =
                             , E.stopPropagationOn "pointerdown" (D.succeed ( Promote c, True ))
                             , A.attribute "aria-label" ("Promote to " ++ l)
                             ]
-                            [ img [ A.src ("/assets/pieces/" ++ color ++ l ++ ".svg"), A.alt "" ] [] ]
+                            [ img [ A.src (pieceSrc set (color ++ l)), A.alt "" ] [] ]
                     )
             )
         ]
@@ -2298,6 +2413,7 @@ viewPanel model p g =
             , navBtn "›" "Next move" (Step 1) (p.viewing == Nothing)
             , navBtn "⏭" "Latest move" (ViewPly Nothing) (p.viewing == Nothing)
             , navBtn "⇅" "Flip board" Flip False
+            , navBtn "♞" "Change pieces" TogglePieces False
             ]
         , viewActions p g
         , viewChat now p g

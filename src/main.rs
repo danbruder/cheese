@@ -213,14 +213,7 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
 
 #[cfg(embed_frontend)]
 mod files {
-    macro_rules! pieces {
-        ($name:expr, $($p:literal),*) => {
-            match $name {
-                $(concat!("pieces/", $p, ".svg") => Some(include_bytes!(concat!("../static/pieces/", $p, ".svg")) as &[u8]),)*
-                _ => None,
-            }
-        };
-    }
+    include!(concat!(env!("OUT_DIR"), "/pieces.rs"));
 
     pub fn get(name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
         let bytes: &'static [u8] = match name {
@@ -230,7 +223,7 @@ mod files {
             "icon-180.png" => include_bytes!("../static/icon-180.png"),
             "manifest.webmanifest" => include_bytes!("../static/manifest.webmanifest"),
             "main.js" => include_bytes!(concat!(env!("OUT_DIR"), "/main.js")),
-            other => pieces!(other, "wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP")?,
+            other => piece(other)?,
         };
         Some(bytes.into())
     }
@@ -253,7 +246,12 @@ mod files {
     /// Dev: read from disk so frontend edits never need a Rust rebuild.
     pub fn get(name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
         let root = env!("CARGO_MANIFEST_DIR");
-        let piece = name.strip_prefix("pieces/").and_then(|p| p.strip_suffix(".svg")).is_some_and(|p| PIECES.contains(&p));
+        // pieces/<set>/<wK>.svg, with a plain set name (no path tricks).
+        let piece = name
+            .strip_prefix("pieces/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            .and_then(|p| p.split_once('/'))
+            .is_some_and(|(set, p)| !set.is_empty() && set.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && PIECES.contains(&p));
         let path = match name {
             "main.js" => format!("{root}/frontend/dist/main.js"),
             "index.html" | "app.css" | "icon.svg" | "icon-180.png" | "manifest.webmanifest" => format!("{root}/static/{name}"),
