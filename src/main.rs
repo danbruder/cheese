@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod chat;
 mod chess;
+mod coach;
 mod db;
 mod engine;
 mod game;

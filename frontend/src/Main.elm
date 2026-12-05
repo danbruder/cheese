@@ -12,6 +12,8 @@ import Html.Keyed as Keyed
 import Json.Decode as D
 import Json.Encode as JE
 import Process
+import Svg
+import Svg.Attributes as SA
 import Task
 import Time
 import Url exposing (Url)
@@ -107,6 +109,7 @@ type alias Model =
     , editingName : Bool
     , clock : String
     , color : String
+    , coach : Bool
     , creating : Bool
     , play : Maybe PlayState
     , account : AccountForm
@@ -160,6 +163,8 @@ type alias PlayState =
     , typingUntil : Int
     , typingSentAt : Int
     , toast : Maybe ( Api.ChatMessage, Int )
+    , hintLevel : Int
+    , arrow : Maybe ( Int, String )
     }
 
 
@@ -186,6 +191,8 @@ newPlay id name =
     , typingUntil = 0
     , typingSentAt = 0
     , toast = Nothing
+    , hintLevel = 0
+    , arrow = Nothing
     }
 
 
@@ -215,6 +222,7 @@ init flags url key =
             , editingName = False
             , clock = "none"
             , color = "random"
+            , coach = True
             , creating = False
             , play = Nothing
             , account = emptyAccount
@@ -295,6 +303,10 @@ type Msg
     | PickColor String
     | Create
     | CreateBot Int
+    | ToggleCoach
+    | AskHint
+    | TakeBack
+    | ShowArrow Int String
     | Created (Result String String)
     | WsMessage D.Value
     | GotGame Game Time.Posix
@@ -390,10 +402,35 @@ update msg model =
             ( { model | color = c }, Cmd.none )
 
         Create ->
-            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Nothing } Created )
+            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Nothing, coach = False } Created )
 
         CreateBot level ->
-            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Just level } Created )
+            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Just level, coach = model.coach } Created )
+
+        ToggleCoach ->
+            ( { model | coach = not model.coach }, Cmd.none )
+
+        AskHint ->
+            withPlay model
+                (\p g ->
+                    let
+                        fresh =
+                            g.hint |> Maybe.map (\h -> h.ply == List.length g.moves) |> Maybe.withDefault False
+                    in
+                    ( { p | hintLevel = min 2 (p.hintLevel + 1), viewing = Nothing, arrow = Nothing }
+                    , if fresh then
+                        Cmd.none
+
+                      else
+                        action "hint"
+                    )
+                )
+
+        TakeBack ->
+            ( mapPlay (\p -> { p | hintLevel = 0, arrow = Nothing, selected = Nothing }) model, action "takeBack" )
+
+        ShowArrow ply uci ->
+            ( mapPlay (\p -> { p | viewing = normalizeView p (Just ply), arrow = Just ( ply, uci ), selected = Nothing, animate = False }) model, Cmd.none )
 
         Created (Ok id) ->
             ( { model | creating = False }, Nav.pushUrl model.key ("/g/" ++ id) )
@@ -889,11 +926,23 @@ receive g at p model =
                         p.typingUntil
                 , overlayClosed = p.overlayClosed && g.status == Over
                 , viewing =
-                    if moved then
+                    if moved || newMoves < prevMoves then
                         Nothing
 
                     else
                         p.viewing
+                , hintLevel =
+                    if newMoves /= prevMoves then
+                        0
+
+                    else
+                        p.hintLevel
+                , arrow =
+                    if newMoves /= prevMoves then
+                        Nothing
+
+                    else
+                        p.arrow
                 , confirmResign = p.confirmResign && g.status == Active
             }
 
@@ -1088,7 +1137,7 @@ subscriptions model =
             Time.every 2000 Tick
         , case model.play of
             Just _ ->
-                Browser.Events.onKeyDown (D.map KeyDown (keyIfNotTyping))
+                Browser.Events.onKeyDown (D.map KeyDown keyIfNotTyping)
 
             Nothing ->
                 Sub.none
@@ -1352,6 +1401,24 @@ viewNewGame model =
                                 ]
                         )
                 )
+            , button
+                [ classList [ ( "coach-toggle", True ), ( "on", model.coach ) ]
+                , E.onClick ToggleCoach
+                , A.attribute "role" "switch"
+                , A.attribute "aria-checked"
+                    (if model.coach then
+                        "true"
+
+                     else
+                        "false"
+                    )
+                ]
+                [ span [ class "switch", A.attribute "aria-hidden" "true" ] [ span [] [] ]
+                , span [ class "coach-toggle-text" ]
+                    [ span [ class "coach-toggle-name" ] [ text "Coach me" ]
+                    , span [ class "coach-toggle-hint" ] [ text "Notes on every move, hints and take-backs. No clock." ]
+                    ]
+                ]
             ]
         , div [ class "options" ]
             [ span [ class "tc-group-name" ] [ text "Clock" ]
@@ -1392,6 +1459,7 @@ viewNewGame model =
             , viewPieceTiles model
             ]
         ]
+
 
 
 -- PIECES
@@ -1816,7 +1884,17 @@ playerBar model p g side caps =
                             text ""
 
                           else
-                            span [ classList [ ( "presence", True ), ( "on", s.online ) ], A.title (if s.online then "Here now" else "Away") ] []
+                            span
+                                [ classList [ ( "presence", True ), ( "on", s.online ) ]
+                                , A.title
+                                    (if s.online then
+                                        "Here now"
+
+                                     else
+                                        "Away"
+                                    )
+                                ]
+                                []
                         ]
                     , div [ class "player-text" ]
                         [ div [ class "player-name" ]
@@ -1903,6 +1981,45 @@ viewBoard set p g board flipped =
                                 Maybe.map2 Tuple.pair (Chess.squareFromName (String.left 2 uci)) (Chess.squareFromName (String.slice 2 4 uci))
                         )
 
+        shownPly =
+            Maybe.withDefault (List.length g.moves) p.viewing
+
+        hint =
+            g.hint
+                |> Maybe.andThen
+                    (\h ->
+                        if live && p.hintLevel > 0 && h.ply == List.length g.moves then
+                            Just h
+
+                        else
+                            Nothing
+                    )
+
+        hintSq =
+            hint |> Maybe.andThen (\h -> Chess.squareFromName (String.left 2 h.uci))
+
+        arrows =
+            List.filterMap identity
+                [ p.arrow
+                    |> Maybe.andThen
+                        (\( ply, uci ) ->
+                            if ply == shownPly then
+                                Just ( uci, "arrow-show" )
+
+                            else
+                                Nothing
+                        )
+                , hint
+                    |> Maybe.andThen
+                        (\h ->
+                            if p.hintLevel >= 2 then
+                                Just ( h.uci, "arrow-hint" )
+
+                            else
+                                Nothing
+                        )
+                ]
+
         targets =
             case ( live, p.selected ) of
                 ( True, Just sq ) ->
@@ -1985,6 +2102,7 @@ viewBoard set p g board flipped =
                                 , ( "target", isTarget && not occupied )
                                 , ( "target-capture", isTarget && occupied )
                                 , ( "hover", hoverSq == Just sq && isTarget )
+                                , ( "hint-sq", hintSq == Just sq )
                                 ]
                             ]
                             [ if col == 0 then
@@ -2062,15 +2180,14 @@ viewBoard set p g board flipped =
                                     in
                                     ( key
                                     , div
-                                        ([ classList
+                                        [ classList
                                             [ ( "piece", True )
                                             , ( "dragging", dragging )
                                             , ( "arrive", arrive )
                                             , ( "movable", live && canMove p g && Just (Chess.pieceColor c) == g.you )
                                             ]
-                                         , vars (( "background-image", "url(" ++ pieceSrc set (Chess.pieceFile c) ++ ")" ) :: style)
-                                         ]
-                                        )
+                                        , vars (( "background-image", "url(" ++ pieceSrc set (Chess.pieceFile c) ++ ")" ) :: style)
+                                        ]
                                         []
                                     )
                                 )
@@ -2087,6 +2204,7 @@ viewBoard set p g board flipped =
         ]
         [ div [ class "squares" ] squareLayer
         , Keyed.node "div" [ class "pieces" ] pieceLayer
+        , viewArrows pos arrows
         , case p.promotion of
             Just ( _, to ) ->
                 viewPromotion set g to flipped
@@ -2094,6 +2212,71 @@ viewBoard set p g board flipped =
             Nothing ->
                 text ""
         ]
+
+
+{-| Coach arrows (a better move, their answer, a hint) over the board, in
+board units: one square is 1.
+-}
+viewArrows : (Int -> ( Int, Int )) -> List ( String, String ) -> Html msg
+viewArrows pos arrows =
+    let
+        one ( uci, kind ) =
+            case ( Chess.squareFromName (String.left 2 uci), Chess.squareFromName (String.slice 2 4 uci) ) of
+                ( Just a, Just b ) ->
+                    let
+                        ( ax, ay ) =
+                            pos a
+
+                        ( bx, by ) =
+                            pos b
+
+                        ( x1, y1 ) =
+                            ( toFloat ax + 0.5, toFloat ay + 0.5 )
+
+                        ( x2, y2 ) =
+                            ( toFloat bx + 0.5, toFloat by + 0.5 )
+
+                        len =
+                            sqrt ((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+
+                        ( ux, uy ) =
+                            ( (x2 - x1) / len, (y2 - y1) / len )
+
+                        -- The line stops where the head starts.
+                        ( ex, ey ) =
+                            ( x2 - ux * 0.32, y2 - uy * 0.32 )
+
+                        head =
+                            [ ( x2 - ux * 0.08, y2 - uy * 0.08 )
+                            , ( ex - uy * 0.22, ey + ux * 0.22 )
+                            , ( ex + uy * 0.22, ey - ux * 0.22 )
+                            ]
+                                |> List.map (\( x, y ) -> String.fromFloat x ++ "," ++ String.fromFloat y)
+                                |> String.join " "
+                    in
+                    Just
+                        (Svg.g [ SA.class kind ]
+                            [ Svg.line
+                                [ SA.x1 (String.fromFloat x1)
+                                , SA.y1 (String.fromFloat y1)
+                                , SA.x2 (String.fromFloat ex)
+                                , SA.y2 (String.fromFloat ey)
+                                , SA.strokeWidth "0.17"
+                                , SA.strokeLinecap "round"
+                                ]
+                                []
+                            , Svg.polygon [ SA.points head, SA.stroke "none" ] []
+                            ]
+                        )
+
+                _ ->
+                    Nothing
+    in
+    if List.isEmpty arrows then
+        text ""
+
+    else
+        Svg.svg [ SA.class "arrows", SA.viewBox "0 0 8 8" ] (List.filterMap one arrows)
 
 
 pointDecoder : (Point -> Msg) -> Bool -> D.Decoder { message : Msg, stopPropagation : Bool, preventDefault : Bool }
@@ -2403,9 +2586,19 @@ viewPanel model p g =
 
                   else
                     text ""
+                , if g.coach then
+                    span [ class "chip chip-coach" ] [ text "Coached" ]
+
+                  else
+                    text ""
                 ]
             ]
         , viewDrawOffer g
+        , if g.coached then
+            viewCoach p g
+
+          else
+            text ""
         , viewMoves p g
         , div [ class "nav-row" ]
             [ navBtn "⏮" "First move" (ViewPly (Just 0)) (List.isEmpty g.moves || p.viewing == Just 0)
@@ -2514,11 +2707,22 @@ viewMoves p g =
             pairUp 1 g.sans
 
         cell ply san =
+            let
+                mark =
+                    noteAt g ply |> Maybe.map .verdict
+            in
             button
                 [ classList [ ( "mv", True ), ( "on", ply == current ) ]
                 , E.onClick (ViewPly (Just ply))
                 ]
-                [ text san ]
+                [ text san
+                , case mark of
+                    Just v ->
+                        span [ class ("mv-mark v-" ++ v), A.title (Tuple.second (verdictInfo v)) ] [ text (Tuple.first (verdictInfo v)) ]
+
+                    Nothing ->
+                        text ""
+                ]
     in
     div [ class "moves", A.id "moves" ]
         (if List.isEmpty g.sans then
@@ -2550,6 +2754,272 @@ viewMoves p g =
                 pairs
                 ++ [ div [ class "moves-end", A.id "moves-end" ] [] ]
         )
+
+
+
+-- COACH
+
+
+noteAt : Game -> Int -> Maybe Api.Note
+noteAt g ply =
+    g.notes |> List.filter (\n -> n.ply == ply) |> List.head
+
+
+{-| A verdict's mark and name.
+-}
+verdictInfo : String -> ( String, String )
+verdictInfo v =
+    case v of
+        "great" ->
+            ( "!", "Great find" )
+
+        "best" ->
+            ( "★", "Best move" )
+
+        "good" ->
+            ( "✓", "Good" )
+
+        "inaccuracy" ->
+            ( "?!", "Inaccuracy" )
+
+        "mistake" ->
+            ( "?", "Mistake" )
+
+        "blunder" ->
+            ( "??", "Blunder" )
+
+        _ ->
+            ( "□", "Only move" )
+
+
+{-| Whether ply `n` (1 = white's first move) was played by `side`.
+-}
+plyBy : Maybe String -> Int -> Bool
+plyBy side n =
+    n >= 1 && (modBy 2 n == 1) == (side == Just "white")
+
+
+moveLabel : Game -> Int -> String
+moveLabel g ply =
+    let
+        san =
+            g.sans |> List.drop (ply - 1) |> List.head |> Maybe.withDefault ""
+
+        no =
+            String.fromInt ((ply + 1) // 2)
+    in
+    if modBy 2 ply == 1 then
+        no ++ ". " ++ san
+
+    else
+        no ++ "… " ++ san
+
+
+{-| The coach's score, from your side: "+1.4", "−0.3", "Mate in 2".
+-}
+evalText : Maybe String -> Api.Note -> String
+evalText you n =
+    let
+        sign =
+            if you == Just "black" then
+                -1
+
+            else
+                1
+    in
+    case n.mate of
+        Just m ->
+            if m * sign > 0 then
+                "You mate in " ++ String.fromInt (abs m)
+
+            else
+                "Mated in " ++ String.fromInt (abs m)
+
+        Nothing ->
+            let
+                v =
+                    toFloat (n.eval * sign) / 100
+
+                r =
+                    toFloat (round (v * 10)) / 10
+            in
+            if abs r < 0.2 then
+                "Even"
+
+            else if r > 0 then
+                "+" ++ String.fromFloat r
+
+            else
+                "−" ++ String.fromFloat (abs r)
+
+
+canTakeBack : Game -> Bool
+canTakeBack g =
+    let
+        mine =
+            List.range 1 (List.length g.moves) |> List.any (plyBy g.you)
+    in
+    mine
+        && (case g.status of
+                Active ->
+                    True
+
+                Over ->
+                    g.rematchId == Nothing && not (List.member g.reason [ Just "resignation", Just "aborted", Just "timeout" ])
+
+                Waiting ->
+                    False
+           )
+
+
+viewCoach : PlayState -> Game -> Html Msg
+viewCoach ps g =
+    let
+        len =
+            List.length g.moves
+
+        live =
+            ps.viewing == Nothing
+
+        shown =
+            Maybe.withDefault len ps.viewing
+
+        lastMine =
+            List.range 1 shown |> List.reverse |> List.filter (plyBy g.you) |> List.head
+
+        note =
+            lastMine |> Maybe.andThen (noteAt g)
+
+        yourTurn =
+            g.status == Active && g.you == Just g.turn
+
+        hint =
+            g.hint
+                |> Maybe.andThen
+                    (\h ->
+                        if h.ply == len then
+                            Just h
+
+                        else
+                            Nothing
+                    )
+
+        showingHint =
+            live && ps.hintLevel > 0 && yourTurn
+
+        pending =
+            live && lastMine /= Nothing && note == Nothing
+
+        evalChip =
+            case note of
+                Just n ->
+                    span [ class "coach-eval" ] [ text (evalText g.you n) ]
+
+                Nothing ->
+                    text ""
+
+        body =
+            if showingHint then
+                case hint of
+                    Just h ->
+                        div [ class "coach-note coach-hint", A.attribute "aria-live" "polite" ]
+                            [ div [ class "coach-line" ] [ span [ class "verdict v-hint" ] [ text "💡" ], span [ class "coach-move" ] [ text "Hint" ] ]
+                            , p [ class "coach-text" ] [ text h.nudge ]
+                            , if ps.hintLevel >= 2 then
+                                p [ class "coach-text coach-reveal" ] [ text "Best move: ", strong [] [ text h.san ] ]
+
+                              else
+                                text ""
+                            ]
+
+                    Nothing ->
+                        div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Thinking about your position…" ]
+
+            else
+                case ( note, lastMine ) of
+                    ( Just n, Just ply ) ->
+                        let
+                            ( mark, label ) =
+                                verdictInfo n.verdict
+                        in
+                        div [ class ("coach-note v-" ++ n.verdict), A.attribute "aria-live" "polite" ]
+                            [ div [ class "coach-line" ]
+                                [ span [ class ("verdict v-" ++ n.verdict) ] [ text mark ]
+                                , span [ class "coach-move" ] [ text (moveLabel g ply) ]
+                                , span [ class "coach-label" ] [ text label ]
+                                ]
+                            , p [ class "coach-text" ] [ text n.text ]
+                            , if n.best /= Nothing || n.reply /= Nothing then
+                                div [ class "coach-links" ]
+                                    [ case n.reply of
+                                        Just ( san, uci ) ->
+                                            button [ class "coach-link link-reply", E.onClick (ShowArrow ply uci) ] [ text ("See " ++ san) ]
+
+                                        Nothing ->
+                                            text ""
+                                    , case n.best of
+                                        Just ( san, uci ) ->
+                                            button [ class "coach-link link-best", E.onClick (ShowArrow (ply - 1) uci) ] [ text ("Show " ++ san) ]
+
+                                        Nothing ->
+                                            text ""
+                                    ]
+
+                              else
+                                text ""
+                            ]
+
+                    ( Nothing, Just _ ) ->
+                        if pending then
+                            div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Looking at your move…" ]
+
+                        else
+                            div [ class "coach-note coach-empty" ] [ text "No note on this move." ]
+
+                    _ ->
+                        div [ class "coach-note coach-empty" ]
+                            [ text "I'll look at every move you make and tell you how it went. Stuck? Ask for a hint." ]
+
+        counts =
+            [ "great", "best", "good", "inaccuracy", "mistake", "blunder" ]
+                |> List.filterMap
+                    (\v ->
+                        case List.length (List.filter (\n -> n.verdict == v) g.notes) of
+                            0 ->
+                                Nothing
+
+                            k ->
+                                Just (span [ class ("tally v-" ++ v) ] [ span [ class "tally-mark" ] [ text (Tuple.first (verdictInfo v)) ], text (String.fromInt k ++ " " ++ String.toLower (Tuple.second (verdictInfo v))) ])
+                    )
+    in
+    section [ class "coach" ]
+        [ div [ class "coach-head" ]
+            [ span [ class "coach-title" ] [ text "Coach" ]
+            , evalChip
+            ]
+        , body
+        , if g.status == Over && not (List.isEmpty counts) then
+            div [ class "tallies" ] counts
+
+          else
+            text ""
+        , div [ class "coach-actions" ]
+            [ button
+                [ class "btn btn-ghost btn-small"
+                , E.onClick AskHint
+                , A.disabled (not yourTurn || (showingHint && ps.hintLevel >= 2))
+                ]
+                [ text
+                    (if showingHint && ps.hintLevel == 1 then
+                        "Show the move"
+
+                     else
+                        "Hint"
+                    )
+                ]
+            , button [ class "btn btn-ghost btn-small", E.onClick TakeBack, A.disabled (not (canTakeBack g)) ] [ text "Take back" ]
+            ]
+        ]
 
 
 pairUp : Int -> List String -> List ( Int, String, Maybe String )

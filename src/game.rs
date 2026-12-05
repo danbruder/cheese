@@ -77,6 +77,11 @@ pub struct Game {
     pub rematch_offer: Option<Side>,
     /// The computer's side and level, when one of the players is the computer.
     pub bot: Option<(Side, u8)>,
+    /// Coaching for the person playing the computer: notes on their moves,
+    /// hints, take-backs. No clock.
+    pub coach: bool,
+    /// The last hint asked for (live only).
+    pub hint: Option<crate::coach::Hint>,
 }
 
 /// What a viewer can do changes what the browser shows, so each one gets
@@ -106,6 +111,8 @@ impl Game {
             draw_offer: None,
             rematch_offer: None,
             bot: None,
+            coach: false,
+            hint: None,
         }
     }
 
@@ -124,6 +131,40 @@ impl Game {
             Side::White => self.white,
             Side::Black => self.black,
         }
+    }
+
+    /// The side being coached: the person playing the computer.
+    pub fn coached(&self) -> Option<Side> {
+        self.bot.filter(|_| self.coach).map(|(s, _)| s.other())
+    }
+
+    /// In a coached game, takes back your last move (and the computer's
+    /// answer, if it has answered). Also undoes a finished game's last move
+    /// unless someone resigned.
+    pub fn take_back(&mut self, player: i64) -> Result<()> {
+        let side = self.side_of(player).ok_or_else(|| oops("You're watching this game."))?;
+        if self.coached() != Some(side) {
+            return Err(oops("Take-backs are for coached games."));
+        }
+        let undoable = matches!(self.status, Status::Active)
+            || (self.status == Status::Over
+                && self.rematch_id.is_none()
+                && !matches!(self.reason.as_deref(), Some("resignation" | "aborted" | "timeout")));
+        if !undoable {
+            return Err(oops("This game is over."));
+        }
+        let mine = |ply: usize| ply.is_multiple_of(2) == (side == Side::White);
+        let Some(keep) = (0..self.pos.moves.len()).rev().find(|&i| mine(i)) else {
+            return Err(oops("There's nothing to take back."));
+        };
+        self.pos = Position::replay(&self.pos.moves[..keep])?;
+        self.status = Status::Active;
+        self.result = None;
+        self.reason = None;
+        self.draw_offer = None;
+        self.rematch_offer = None;
+        self.hint = None;
+        Ok(())
     }
 
     fn clock_mut(&mut self, side: Side) -> &mut i64 {
@@ -307,6 +348,7 @@ impl Game {
                 g.black = Some(w);
                 g.status = Status::Active;
                 g.bot = self.bot.map(|(s, l)| (s.other(), l));
+                g.coach = self.coach;
                 self.rematch_id = Some(g.id.clone());
                 self.rematch_offer = None;
                 Ok(Some(g))
@@ -331,6 +373,8 @@ impl Game {
             }
         };
         let last = self.pos.moves.last().map(|m| json!([&m[0..2], &m[2..4]]));
+        let coached = viewer.is_some() && you.is_some() && you == self.coached();
+        let hint = self.hint.as_ref().filter(|h| coached && h.ply == self.pos.moves.len() && self.status == Status::Active);
         let legal = if self.status == Status::Active && you == Some(self.pos.turn()) { self.pos.legal_moves() } else { vec![] };
         json!({
             "id": self.id,
@@ -358,6 +402,9 @@ impl Game {
             "drawOffer": self.draw_offer.map(Side::name),
             "rematchOffer": self.rematch_offer.map(Side::name),
             "rematchId": self.rematch_id,
+            "coach": self.coach,
+            "coached": coached,
+            "hint": hint.map(|h| h.json()),
         })
     }
 
@@ -368,14 +415,15 @@ impl Game {
         let ended = (self.status == Status::Over).then(|| now.clone());
         conn.execute(
             "INSERT INTO games (id, creator_id, white_id, black_id, base_ms, inc_ms, moves, status, result, reason,
-                                white_ms, black_ms, turn_started_ms, rematch_id, created_at, updated_at, ended_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)
+                                white_ms, black_ms, turn_started_ms, rematch_id, created_at, updated_at, ended_at, coach)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17)
              ON CONFLICT(id) DO UPDATE SET
                white_id = excluded.white_id, black_id = excluded.black_id, moves = excluded.moves,
                status = excluded.status, result = excluded.result, reason = excluded.reason,
                white_ms = excluded.white_ms, black_ms = excluded.black_ms,
                turn_started_ms = excluded.turn_started_ms, rematch_id = excluded.rematch_id,
-               updated_at = excluded.updated_at, ended_at = COALESCE(games.ended_at, excluded.ended_at)",
+               updated_at = excluded.updated_at,
+               ended_at = CASE WHEN excluded.status = 'over' THEN COALESCE(games.ended_at, excluded.ended_at) END",
             params![
                 self.id,
                 self.creator,
@@ -393,6 +441,7 @@ impl Game {
                 self.rematch_id,
                 now,
                 ended,
+                self.coach,
             ],
         )?;
         Ok(())
@@ -402,7 +451,7 @@ impl Game {
         let row = conn
             .query_row(
                 "SELECT id, creator_id, white_id, black_id, base_ms, inc_ms, moves, status, result, reason,
-                        white_ms, black_ms, turn_started_ms, rematch_id FROM games WHERE id = ?1",
+                        white_ms, black_ms, turn_started_ms, rematch_id, coach FROM games WHERE id = ?1",
                 [id],
                 |r| {
                     Ok((
@@ -410,11 +459,12 @@ impl Game {
                         (r.get::<_, Option<i64>>(4)?, r.get::<_, i64>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?),
                         (r.get::<_, Option<String>>(8)?, r.get::<_, Option<String>>(9)?),
                         (r.get::<_, Option<i64>>(10)?, r.get::<_, Option<i64>>(11)?, r.get::<_, Option<i64>>(12)?, r.get::<_, Option<String>>(13)?),
+                        r.get::<_, bool>(14)?,
                     ))
                 },
             )
             .optional()?;
-        let Some(((id, creator, white, black), (base, inc, moves, status), (result, reason), (wms, bms, started, rematch_id))) = row else {
+        let Some(((id, creator, white, black), (base, inc, moves, status), (result, reason), (wms, bms, started, rematch_id), coach)) = row else {
             return Ok(None);
         };
         let moves: Vec<String> = moves.split_whitespace().map(String::from).collect();
@@ -441,6 +491,8 @@ impl Game {
             draw_offer: None,
             rematch_offer: None,
             bot,
+            coach,
+            hint: None,
         }))
     }
 }
