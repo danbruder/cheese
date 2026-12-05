@@ -12,6 +12,7 @@ mod engine;
 mod game;
 mod hub;
 mod players;
+mod store;
 mod util;
 
 use axum::{
@@ -68,6 +69,8 @@ fn router(app: App) -> Router {
         .route("/favicon.ico", get(|h: HeaderMap| async move { serve("icon.svg", &h) }))
         .route("/apple-touch-icon.png", get(|h: HeaderMap| async move { serve("icon-180.png", &h) }))
         .route("/g/{id}", get(game_page))
+        // At the root so it can keep every page offline.
+        .route("/sw.js", get(|h: HeaderMap| async move { serve("sw.js", &h) }))
         .fallback(get(index))
         .with_state(app)
 }
@@ -223,7 +226,10 @@ mod files {
             "icon.svg" => include_bytes!("../static/icon.svg"),
             "icon-180.png" => include_bytes!("../static/icon-180.png"),
             "manifest.webmanifest" => include_bytes!("../static/manifest.webmanifest"),
+            "local.js" => include_bytes!("../static/local.js"),
+            "sw.js" => include_bytes!("../static/sw.js"),
             "main.js" => include_bytes!(concat!(env!("OUT_DIR"), "/main.js")),
+            "cheese.wasm" => include_bytes!(concat!(env!("OUT_DIR"), "/cheese.wasm")),
             other => piece(other)?,
         };
         Some(bytes.into())
@@ -233,6 +239,7 @@ mod files {
         match name {
             "main.js" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/main.js.gz"))),
             "app.css" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/app.css.gz"))),
+            "cheese.wasm" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/cheese.wasm.gz"))),
             _ => None,
         }
     }
@@ -242,6 +249,8 @@ mod files {
 
 #[cfg(not(embed_frontend))]
 mod files {
+    /// Built by `scripts/wasm.sh`.
+    const WASM: &str = "local/target/wasm32-unknown-unknown/release/cheese_local.wasm";
     const PIECES: [&str; 12] = ["wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP"];
 
     /// Dev: read from disk so frontend edits never need a Rust rebuild.
@@ -255,7 +264,10 @@ mod files {
             .is_some_and(|(set, p)| !set.is_empty() && set.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && PIECES.contains(&p));
         let path = match name {
             "main.js" => format!("{root}/frontend/dist/main.js"),
-            "index.html" | "app.css" | "icon.svg" | "icon-180.png" | "manifest.webmanifest" => format!("{root}/static/{name}"),
+            "cheese.wasm" => format!("{root}/{WASM}"),
+            "index.html" | "app.css" | "icon.svg" | "icon-180.png" | "manifest.webmanifest" | "local.js" | "sw.js" => {
+                format!("{root}/static/{name}")
+            }
             _ if piece => format!("{root}/static/{name}"),
             _ => return None,
         };
@@ -277,6 +289,7 @@ fn content_type(name: &str) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("webmanifest") => "application/manifest+json",
+        Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     }
 }

@@ -16,6 +16,7 @@ use crate::db::{now_ms, Db};
 use crate::util::oops;
 use crate::game::{Game, Names};
 use crate::players;
+use crate::store;
 
 pub struct Room {
     pub game: Mutex<Game>,
@@ -110,7 +111,7 @@ impl Hub {
         let names = Names { white: name(game.white), black: name(game.black) };
         let chat = chat::recent(&conn, &game.id, viewer, game.white, game.black).unwrap_or_default();
         let coached = game.coached().is_some() && viewer.is_some() && viewer.and_then(|v| game.side_of(v)) == game.coached();
-        let notes = if coached { coach::notes(&conn, &game.id).unwrap_or_default() } else { vec![] };
+        let notes = if coached { store::notes(&conn, &game.id).unwrap_or_default() } else { vec![] };
         drop(conn);
         let online = room.online.lock().unwrap().clone();
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
@@ -228,7 +229,7 @@ impl Hub {
             }
             g.save(&self.db.write())?;
             if g.coached().is_some() {
-                coach::forget_after(&self.db.write(), &g.id, g.pos.moves.len())?;
+                store::forget_notes_after(&self.db.write(), &g.id, g.pos.moves.len())?;
                 if let Some(uci) = review.filter(|_| g.coached() == g.side_of(player)) {
                     reviewing = Some((before.pos, uci));
                 }
@@ -274,7 +275,7 @@ impl Hub {
             if g.pos.moves.len() < note.ply || g.pos.moves[..note.ply] != line[..] {
                 return; // taken back meanwhile
             }
-            if let Err(e) = coach::save(&hub.db.write(), &g.id, &note) {
+            if let Err(e) = store::save_note(&hub.db.write(), &g.id, &note) {
                 tracing::error!(error = %e, "saving a coach note");
             }
             drop(g);

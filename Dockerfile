@@ -14,6 +14,14 @@ RUN cd frontend && mkdir -p src \
  && printf 'module Main exposing (main)\nimport Browser\nimport Http\nimport Json.Decode\nimport Time\nimport Url\nimport Html\nmain = Html.text ""\n' > src/Main.elm \
  && elm make src/Main.elm --output=/dev/null && rm -rf src
 
+# The browser's engine (local/: the rules, computer and coach as wasm, for
+# offline games). Its dependencies get their own cached layer too.
+RUN rustup target add wasm32-unknown-unknown
+COPY local/Cargo.toml local/Cargo.lock local/
+RUN cd local && mkdir -p src && touch src/lib.rs \
+ && cargo build --release --locked --target wasm32-unknown-unknown \
+ && rm -rf src target/wasm32-unknown-unknown/release/.fingerprint/cheese-local-* target/wasm32-unknown-unknown/release/deps/cheese_local*
+
 # Rust dependencies, compiled once and cached until Cargo.lock changes.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs && echo 'fn main() {}' > build.rs \
@@ -24,6 +32,8 @@ COPY build.rs ./
 COPY frontend frontend
 COPY static static
 COPY src src
+COPY local/src local/src
+RUN touch local/src/lib.rs && cd local && cargo build --release --locked --target wasm32-unknown-unknown
 # COPY keeps old mtimes, which can look older than the stub above: touch so
 # cargo rebuilds (and re-runs build.rs, which embeds the Elm app).
 RUN touch build.rs src/main.rs && cargo build --release --locked \

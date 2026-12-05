@@ -4,3 +4,4 @@
 /frontend/elm-stuff/
 *.db
 *.db-*
+/local/target/

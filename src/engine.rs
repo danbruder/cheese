@@ -4,9 +4,9 @@
 //! and add noise to their choice, so they make human-looking mistakes.
 
 use cozy_chess::{Board, Color, GameStatus, Move, Piece, Square};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::util::random_u32;
+use crate::util::{random_u32, Instant};
 
 /// The levels people can pick, easiest first: (level, name).
 pub const LEVELS: &[(u8, &str)] = &[(1, "Mild Cheddar"), (2, "Sharp Cheddar"), (3, "Extra Sharp")];

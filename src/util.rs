@@ -1,5 +1,8 @@
 use sha2::{Digest, Sha256};
 
+/// The engine's clock (the browser build brings its own).
+pub use std::time::Instant;
+
 /// An error meant for the person: sent back as a 400 with this text.
 #[derive(Debug)]
 pub struct UserError(pub String);

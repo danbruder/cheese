@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::app::App;
 use crate::game::{self, Game, TimeControl};
 use crate::players::{self, Player};
+use crate::store;
 use crate::util::oops;
 
 pub const COOKIE: &str = "cheese_id";
@@ -98,7 +99,7 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
     match method {
         "me" => {
             let conn = app.db.read();
-            let games = game::list_for(&conn, me, 50)?;
+            let games = store::list_for(&conn, me, 50)?;
             drop(conn);
             let _ = players::touch(&app.db.write(), me);
             Ok(json!({"player": player_json(&ctx.player), "games": games}))

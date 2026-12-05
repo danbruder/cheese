@@ -1,0 +1,29 @@
+# The browser build: the same rules, engine and coach as the server
+# (`../src/*.rs`), compiled to WebAssembly so games against the computer
+# play with no connection. Its own workspace and lockfile, so it never slows
+# the server build. Build: scripts/wasm.sh.
+[package]
+name = "cheese-local"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+cozy-chess = "0.3.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[workspace]
+
+# The engine is the whole point here, so it's optimised; the crate is
+# small enough that this still builds in seconds.
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = true
+panic = "abort"

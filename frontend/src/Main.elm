@@ -56,6 +56,16 @@ port checkVersion : () -> Cmd msg
 port savePieces : String -> Cmd msg
 
 
+{-| A game against the computer on this device (no connection needed).
+-}
+port localNew : JE.Value -> Cmd msg
+
+
+{-| The games kept on this device, as the home page lists them.
+-}
+port localGames : (D.Value -> msg) -> Sub msg
+
+
 main : Program Flags Model Msg
 main =
     Browser.application
@@ -111,6 +121,8 @@ type alias Model =
     , color : String
     , coach : Bool
     , creating : Bool
+    , creatingBot : Maybe Int
+    , localGames : List Api.Summary
     , play : Maybe PlayState
     , account : AccountForm
     , toast : Maybe ( Int, String )
@@ -224,6 +236,8 @@ init flags url key =
             , color = "random"
             , coach = True
             , creating = False
+            , creatingBot = Nothing
+            , localGames = []
             , play = Nothing
             , account = emptyAccount
             , toast = Nothing
@@ -303,6 +317,8 @@ type Msg
     | PickColor String
     | Create
     | CreateBot Int
+    | StartLocal Int Time.Posix
+    | GotLocalGames D.Value
     | ToggleCoach
     | AskHint
     | TakeBack
@@ -405,7 +421,34 @@ update msg model =
             ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Nothing, coach = False } Created )
 
         CreateBot level ->
-            ( { model | creating = True }, Api.createGame { clock = model.clock, color = model.color, level = Just level, coach = model.coach } Created )
+            if offline model then
+                ( { model | creating = True }, Task.perform (StartLocal level) Time.now )
+
+            else
+                ( { model | creating = True, creatingBot = Just level }, Api.createGame { clock = model.clock, color = model.color, level = Just level, coach = model.coach } Created )
+
+        StartLocal level t ->
+            let
+                id =
+                    "local-" ++ String.fromInt (Time.posixToMillis t)
+            in
+            ( { model | creating = False, creatingBot = Nothing }
+            , Cmd.batch
+                [ localNew
+                    (JE.object
+                        [ ( "id", JE.string id )
+                        , ( "level", JE.int level )
+                        , ( "color", JE.string model.color )
+                        , ( "coach", JE.bool model.coach )
+                        , ( "name", JE.string (myName model) )
+                        ]
+                    )
+                , Nav.pushUrl model.key ("/g/" ++ id)
+                ]
+            )
+
+        GotLocalGames v ->
+            ( { model | localGames = D.decodeValue (D.list Api.summaryDecoder) v |> Result.withDefault model.localGames }, Cmd.none )
 
         ToggleCoach ->
             ( { model | coach = not model.coach }, Cmd.none )
@@ -433,10 +476,20 @@ update msg model =
             ( mapPlay (\p -> { p | viewing = normalizeView p (Just ply), arrow = Just ( ply, uci ), selected = Nothing, animate = False }) model, Cmd.none )
 
         Created (Ok id) ->
-            ( { model | creating = False }, Nav.pushUrl model.key ("/g/" ++ id) )
+            ( { model | creating = False, creatingBot = Nothing }, Nav.pushUrl model.key ("/g/" ++ id) )
 
         Created (Err e) ->
-            toast e { model | creating = False }
+            case model.creatingBot of
+                -- No connection: play the computer on this device instead.
+                Just level ->
+                    if Api.isOffline e then
+                        ( model, Task.perform (StartLocal level) Time.now )
+
+                    else
+                        toast e { model | creating = False, creatingBot = Nothing }
+
+                Nothing ->
+                    toast e { model | creating = False }
 
         WsMessage v ->
             case D.decodeValue Api.serverMsgDecoder v of
@@ -703,6 +756,13 @@ update msg model =
 
             else
                 ( model, Cmd.none )
+
+
+{-| The server couldn't be reached: only the computer (on this device) is on.
+-}
+offline : Model -> Bool
+offline model =
+    model.me == Nothing && model.loadError /= Nothing
 
 
 myName : Model -> String
@@ -1127,6 +1187,7 @@ subscriptions model =
     Sub.batch
         [ wsMessage WsMessage
         , wsStatus WsStatus
+        , localGames GotLocalGames
         , if ticking then
             Time.every 100 Tick
 
@@ -1348,7 +1409,11 @@ viewNameRow : Model -> Html Msg
 viewNameRow model =
     case model.me of
         Nothing ->
-            div [ class "name-row skeleton" ] []
+            if offline model then
+                text ""
+
+            else
+                div [ class "name-row skeleton" ] []
 
         Just me ->
             if model.editingName then
@@ -1393,7 +1458,7 @@ viewNewGame model =
                 (botLevels
                     |> List.map
                         (\( level, name, hint ) ->
-                            button [ class "level-btn", E.onClick (CreateBot level), A.disabled (model.creating || model.me == Nothing), A.title ("Play " ++ name) ]
+                            button [ class "level-btn", E.onClick (CreateBot level), A.disabled (model.creating || (model.me == Nothing && not (offline model))), A.title ("Play " ++ name) ]
                                 [ span [ class "level-meter", A.attribute "aria-hidden" "true" ]
                                     (List.range 1 3 |> List.map (\i -> span [ classList [ ( "on", i <= level ) ] ] []))
                                 , span [ class "level-name" ] [ text name ]
@@ -1572,11 +1637,44 @@ gameSummary model =
 
 viewGames : Model -> Html Msg
 viewGames model =
+    div []
+        [ viewServerGames model
+        , viewLocalGames model
+        ]
+
+
+{-| Games against the computer played offline, kept in this browser.
+-}
+viewLocalGames : Model -> Html Msg
+viewLocalGames model =
+    let
+        games =
+            model.localGames |> List.filter (\g -> not (g.status == Over && g.result == Just "*"))
+    in
+    if List.isEmpty games then
+        text ""
+
+    else
+        section [ class "games rise rise-3" ]
+            [ div [ class "games-head" ]
+                [ h2 [] [ text "On this device" ]
+                , span [ class "muted" ] [ text "Played offline" ]
+                ]
+            , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary model.pieces i g )) games)
+            ]
+
+
+viewServerGames : Model -> Html Msg
+viewServerGames model =
     case model.me of
         Nothing ->
             case model.loadError of
                 Just e ->
-                    p [ class "muted center" ] [ text e ]
+                    if Api.isOffline e then
+                        p [ class "muted center offline-note" ] [ text "You're offline. You can still play the computer: those games stay on this device." ]
+
+                    else
+                        p [ class "muted center" ] [ text e ]
 
                 Nothing ->
                     text ""

@@ -13,6 +13,7 @@ module Api exposing
     , claim
     , createGame
     , errorText
+    , isOffline
     , gameDecoder
     , me
     , serverMsgDecoder
@@ -346,13 +347,30 @@ expect toMsg decoder =
                     Err (D.decodeString (D.field "error" D.string) body |> Result.withDefault "Something went wrong. Try again.")
 
                 Http.Timeout_ ->
-                    Err "That took too long. Check your connection."
+                    Err timeoutText
 
                 Http.NetworkError_ ->
-                    Err "You're offline. Check your connection."
+                    Err offlineText
 
                 Http.BadUrl_ _ ->
                     Err "Something went wrong."
+
+
+offlineText : String
+offlineText =
+    "You're offline. Check your connection."
+
+
+timeoutText : String
+timeoutText =
+    "That took too long. Check your connection."
+
+
+{-| The request never reached the server.
+-}
+isOffline : String -> Bool
+isOffline e =
+    e == offlineText || e == timeoutText
 
 
 errorText : String -> String

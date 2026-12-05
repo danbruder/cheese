@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="/assets/app.css?v=__BUILD__">
   <link rel="preload" as="image" href="/assets/pieces/classic/wP.svg">
   <script src="/assets/main.js?v=__BUILD__" defer></script>
+  <script src="/assets/local.js?v=__BUILD__" defer></script>
 </head>
 <body>
   <noscript>Cheese needs JavaScript to run.</noscript>
@@ -74,6 +75,16 @@
         lastTap = now;
       }, { passive: false });
 
+      // Keep the newest move in view.
+      function scrollMoves() {
+        requestAnimationFrame(function () {
+          var m = document.getElementById("moves");
+          if (m && !document.querySelector(".board.past")) { m.scrollTop = m.scrollHeight; m.scrollLeft = m.scrollWidth; }
+          var c = document.getElementById("chat-log");
+          if (c) c.scrollTop = c.scrollHeight;
+        });
+      }
+
       // ---- The game socket, reconnecting with backoff.
       var socket = null, wanted = null, retry = 0, timer = null;
       function connect() {
@@ -84,13 +95,7 @@
         s.onopen = function () { retry = 0; app.ports.wsStatus.send(true); checkVersion(); };
         s.onmessage = function (e) {
           try { app.ports.wsMessage.send(JSON.parse(e.data)); } catch (err) {}
-          // Keep the newest move in view.
-          requestAnimationFrame(function () {
-            var m = document.getElementById("moves");
-            if (m && !document.querySelector(".board.past")) { m.scrollTop = m.scrollHeight; m.scrollLeft = m.scrollWidth; }
-            var c = document.getElementById("chat-log");
-            if (c) c.scrollTop = c.scrollHeight;
-          });
+          scrollMoves();
         };
         s.onclose = function () {
           if (socket !== s) return;
@@ -102,18 +107,28 @@
           }
         };
       }
+      // Games against the computer on this device (ids "local-…") play
+      // through the same ports, with no connection (static/local.js).
+      var local = window.CheeseLocal ? window.CheeseLocal(app, scrollMoves) : null;
+      var localOpen = false;
+      app.ports.localNew.subscribe(function (opts) { if (local) local.create(opts); });
       app.ports.wsOpen.subscribe(function (id) {
         wanted = id;
         clearTimeout(timer);
         if (socket) { var old = socket; socket = null; old.close(); }
+        localOpen = !!(local && local.isLocal(id));
+        if (localOpen) { wanted = null; local.open(id); return; }
         connect();
       });
       app.ports.wsClose.subscribe(function () {
+        if (local) local.close();
+        localOpen = false;
         wanted = null;
         clearTimeout(timer);
         if (socket) { var old = socket; socket = null; old.close(); }
       });
       app.ports.wsSend.subscribe(function (msg) {
+        if (localOpen) { local.send(msg); return; }
         if (socket && socket.readyState === 1) socket.send(JSON.stringify(msg));
         else app.ports.wsMessage.send({ type: "error", message: "Still connecting. Try that again in a second." });
       });
@@ -193,6 +208,12 @@
           .finally(function () { checking = false; });
       }
       app.ports.checkVersion.subscribe(checkVersion);
+
+      // ---- Offline: a service worker keeps the app (and the computer) on
+      // this device, so it opens and plays the computer with no connection.
+      if ("serviceWorker" in navigator && BUILD !== "dev") {
+        navigator.serviceWorker.register("/sw.js?v=" + BUILD).catch(function () {});
+      }
       document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") checkVersion(); });
       setInterval(function () { if (document.visibilityState === "visible") checkVersion(); }, 20000);
     });

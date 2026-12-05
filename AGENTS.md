@@ -12,7 +12,7 @@ Backend (`src/`):
 - `players.rs`: guests, sessions, claim (email + password), sign in (merges
   the guest's games), names.
 - `game.rs`: one game's rules of play: seats, clocks, results, offers,
-  rematch, the per-viewer JSON (`view`), saving/loading, the games list.
+  rematch, the per-viewer JSON (`view`). No I/O (it also builds to wasm).
 - `chess.rs`: the rules (cozy-chess), SAN, endings, board encoding.
 - `hub.rs`: live rooms, presence, applying actions, flag timers.
 - `chat.rs`: in-game chat between the two players (spectators read).
@@ -23,6 +23,21 @@ Backend (`src/`):
   was better, where you stand), saved per ply in `coach_notes`; `hint`
   gives a nudge (incl. the threat, via a null move) and the best move.
   `hub` runs both off the async threads; take-backs drop later notes.
+
+Offline (`local/`, `static/local.js`, `static/sw.js`):
+- `local/` is a wasm crate that `#[path]`-includes `chess.rs`, `engine.rs`,
+  `coach.rs` and `game.rs` (its own `util.rs` supplies `oops`, randomness
+  and an `Instant` from the page). `local.rs` is a JSON-in/JSON-out API
+  over a `Saved` game; build with `scripts/wasm.sh`. Keep those four
+  shared files free of server-only crates (rusqlite, tokio, std `Instant`).
+- `static/local.js`: games vs the computer on this device (ids `local-…`,
+  kept in localStorage). Plays through the same ports as the game socket;
+  rules run on the page, the computer and the coach in two workers.
+  Elm starts one when the server can't be reached (`offline`).
+- `static/sw.js`: service worker (served at `/sw.js`) caching the app,
+  wasm, pieces and fonts; pages network-first, assets cache-first.
+- `store.rs`: saving/loading games, the games list, coach notes (SQLite).
+  Kept out of `game.rs`/`coach.rs` so those build for the browser too.
 - `db.rs` + `src/migrations/`: SQLite pools (one writer, readers, WAL) and
   versioned migrations.
 
@@ -38,7 +53,8 @@ Frontend (`frontend/src/`):
 ## Rules
 
 - Keep clippy clean (`cargo clippy --all-targets -- -D warnings`), run
-  `cargo test` and `elm-test` (in `frontend/`) before pushing.
+  `cargo test`, `(cd local && cargo test --release)` and `elm-test` (in
+  `frontend/`) before pushing. Release builds need `scripts/wasm.sh` first.
 - Changing a JSON shape: update `Api.elm`'s decoders in the same change.
 - Schema changes are new files in `src/migrations/` appended to
   `db::MIGRATIONS`; never edit a shipped one.

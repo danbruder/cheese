@@ -16,13 +16,14 @@ restart() {
 trap '[[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null; exit 0' INT TERM
 
 stamp_elm=$(mktemp); stamp_rs=$(mktemp)
-elm_build; restart
+wasm_build() { scripts/wasm.sh -q || true; }
+wasm_build; elm_build; restart
 echo "cheese dev server on http://localhost:$PORT (Ctrl-C to stop)"
 while sleep 0.4; do
   if [[ -n "$(find frontend/src frontend/elm.json -newer "$stamp_elm" -print -quit)" ]]; then
     touch "$stamp_elm"; elm_build; echo "[dev] elm rebuilt"
   fi
-  if [[ -n "$(find src Cargo.toml build.rs -newer "$stamp_rs" -print -quit)" ]]; then
-    touch "$stamp_rs"; restart; echo "[dev] server restarted"
+  if [[ -n "$(find src local/src Cargo.toml build.rs -newer "$stamp_rs" -print -quit)" ]]; then
+    touch "$stamp_rs"; wasm_build; restart; echo "[dev] server restarted"
   fi
 done

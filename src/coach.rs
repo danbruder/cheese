@@ -10,7 +10,6 @@ use cozy_chess::{
     get_bishop_moves, get_king_moves, get_knight_moves, get_pawn_attacks, get_rook_moves, BitBoard, Board, Color, GameStatus,
     Move, Piece, Square,
 };
-use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -333,28 +332,6 @@ pub fn hint(pos: &Position) -> Option<Hint> {
         _ => format!("Look at your {piece} on {}.", best.from),
     });
     Some(Hint { ply: pos.moves.len(), uci: uci(board, best), san: san(board, best), nudge: nudge.join(" ") })
-}
-
-// ------------------------------------------------------------------ storage
-
-pub fn save(conn: &Connection, game: &str, note: &Note) -> anyhow::Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO coach_notes (game_id, ply, note) VALUES (?1, ?2, ?3)",
-        params![game, note.ply as i64, note.json().to_string()],
-    )?;
-    Ok(())
-}
-
-/// Forgets notes on moves that were taken back.
-pub fn forget_after(conn: &Connection, game: &str, plies: usize) -> anyhow::Result<()> {
-    conn.execute("DELETE FROM coach_notes WHERE game_id = ?1 AND ply > ?2", params![game, plies as i64])?;
-    Ok(())
-}
-
-pub fn notes(conn: &Connection, game: &str) -> anyhow::Result<Vec<Value>> {
-    let mut st = conn.prepare("SELECT note FROM coach_notes WHERE game_id = ?1 ORDER BY ply")?;
-    let rows = st.query_map([game], |r| r.get::<_, String>(0))?;
-    Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
 }
 
 #[cfg(test)]

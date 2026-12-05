@@ -30,12 +30,17 @@ the embedded Elm app. Deployed on litehouse.
   both on the board. On your move, Hint gives a nudge (and any threat),
   then the move; Take back undoes your last move. Coached games have no
   clock, and only you see the notes.
+- **Offline.** A service worker keeps the app on the device. With no
+  connection, the home page still offers the computer: the rules, engine
+  and coach are the same Rust code built to WebAssembly (`local/`), and
+  those games are saved in the browser ("On this device").
 - **Draws, resigning, aborting, rematches** are socket actions
   (`hub::Action`). A rematch swaps colours and both pages follow it.
 
 ## Development
 
-Needs Rust (stable) and Elm 0.19.1 (`npm i -g elm elm-test`).
+Needs Rust (stable) with the wasm target (`rustup target add
+wasm32-unknown-unknown`) and Elm 0.19.1 (`npm i -g elm elm-test`).
 
 ```sh
 scripts/dev.sh        # http://localhost:8080, rebuilds Elm and Rust on change

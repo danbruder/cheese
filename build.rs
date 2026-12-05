@@ -16,6 +16,10 @@ fn main() {
     println!("cargo:rerun-if-changed=frontend/src");
     println!("cargo:rerun-if-changed=frontend/elm.json");
     println!("cargo:rerun-if-changed=static");
+    // The browser's engine (local/, built by scripts/wasm.sh first).
+    let wasm = PathBuf::from("local/target/wasm32-unknown-unknown/release/cheese_local.wasm");
+    println!("cargo:rerun-if-changed={}", wasm.display());
+    assert!(wasm.exists(), "build the browser engine first: scripts/wasm.sh");
     println!("cargo:rustc-cfg=embed_frontend");
 
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("main.js");
@@ -30,7 +34,8 @@ fn main() {
 
     // Precompress the big text assets (no build-dependency: shell out to gzip).
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    for (src, name) in [(out.clone(), "main.js"), (PathBuf::from("static/app.css"), "app.css")] {
+    std::fs::copy(&wasm, out_dir.join("cheese.wasm")).unwrap();
+    for (src, name) in [(out.clone(), "main.js"), (PathBuf::from("static/app.css"), "app.css"), (wasm, "cheese.wasm")] {
         let gz = std::fs::File::create(out_dir.join(format!("{name}.gz"))).unwrap();
         let ok = Command::new("gzip").args(["-9", "-n", "-c"]).arg(&src).stdout(gz).status();
         assert!(ok.map(|s| s.success()).unwrap_or(false), "gzip failed for {name}");
