@@ -225,6 +225,9 @@ mod files {
             "app.css" => include_bytes!("../static/app.css"),
             "icon.svg" => include_bytes!("../static/icon.svg"),
             "icon-180.png" => include_bytes!("../static/icon-180.png"),
+            "icon-192.png" => include_bytes!("../static/icon-192.png"),
+            "icon-512.png" => include_bytes!("../static/icon-512.png"),
+            "icon-maskable-512.png" => include_bytes!("../static/icon-maskable-512.png"),
             "manifest.webmanifest" => include_bytes!("../static/manifest.webmanifest"),
             "local.js" => include_bytes!("../static/local.js"),
             "sw.js" => include_bytes!("../static/sw.js"),
@@ -265,7 +268,8 @@ mod files {
         let path = match name {
             "main.js" => format!("{root}/frontend/dist/main.js"),
             "cheese.wasm" => format!("{root}/{WASM}"),
-            "index.html" | "app.css" | "icon.svg" | "icon-180.png" | "manifest.webmanifest" | "local.js" | "sw.js" => {
+            "index.html" | "app.css" | "icon.svg" | "icon-180.png" | "icon-192.png" | "icon-512.png" | "icon-maskable-512.png"
+            | "manifest.webmanifest" | "local.js" | "sw.js" => {
                 format!("{root}/static/{name}")
             }
             _ if piece => format!("{root}/static/{name}"),

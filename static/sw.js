@@ -15,7 +15,8 @@ var FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//;
 
 var APP = ["/", "app.css", "main.js", "local.js", "cheese.wasm"].map(function (f, i) {
   return i === 0 ? f : "/assets/" + f + "?v=" + BUILD;
-}).concat(["/assets/icon.svg", "/assets/icon-180.png", "/assets/manifest.webmanifest"]);
+}).concat(["/assets/icon.svg", "/assets/icon-180.png", "/assets/icon-192.png", "/assets/icon-512.png",
+  "/assets/icon-maskable-512.png", "/assets/manifest.webmanifest", "/apple-touch-icon.png"]);
 
 self.addEventListener("install", function (e) {
   e.waitUntil(
