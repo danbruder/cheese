@@ -30,10 +30,10 @@ fn settings(level: u8) -> Settings {
     }
 }
 
-const MATE: i32 = 100_000;
+pub const MATE: i32 = 100_000;
 const INF: i32 = 1_000_000;
 
-fn value(p: Piece) -> i32 {
+pub fn value(p: Piece) -> i32 {
     match p {
         Piece::Pawn => 100,
         Piece::Knight => 320,
@@ -160,7 +160,7 @@ pub fn evaluate(b: &Board) -> i32 {
     if b.side_to_move() == Color::White { score } else { -score }
 }
 
-fn is_capture(b: &Board, mv: Move) -> bool {
+pub fn is_capture(b: &Board, mv: Move) -> bool {
     match b.color_on(mv.to) {
         Some(c) => c != b.side_to_move(), // own colour = castling
         None => b.piece_on(mv.from) == Some(Piece::Pawn) && mv.from.file() != mv.to.file(),
@@ -338,6 +338,56 @@ pub fn best_move(board: &Board, history: &[u64], level: u8) -> Option<Move> {
         }
     }
     best.map(|(m, _)| m).or_else(|| root.first().copied())
+}
+
+/// Every legal move with its score for the side to move (centipawns, or
+/// near `MATE` for a forced mate), best first. Each root move gets a full
+/// window, so the scores compare fairly: this is for coaching, not for
+/// playing fast. Deepens until `time` runs out or `max_depth`.
+pub fn analyse(board: &Board, history: &[u64], time: Duration, max_depth: i32) -> Vec<(Move, i32)> {
+    let mut root = moves(board);
+    let start = Instant::now();
+    // The first pass always finishes, so every move has a score.
+    let mut search = Search { deadline: start + Duration::from_secs(30), nodes: 0, stopped: false, path: history.to_vec() };
+    let mut done: Vec<(Move, i32)> = vec![];
+    for depth in 1..=max_depth {
+        if depth == 2 {
+            search.deadline = start + time;
+        }
+        let mut scored = Vec::with_capacity(root.len());
+        for &mv in &root {
+            let mut next = board.clone();
+            next.play_unchecked(mv);
+            search.path.push(next.hash());
+            let score = -search.search(&next, depth - 1, -INF, INF, 1);
+            search.path.pop();
+            if search.stopped {
+                break;
+            }
+            scored.push((mv, score));
+        }
+        if search.stopped && !done.is_empty() {
+            break;
+        }
+        scored.sort_by_key(|&(_, s)| -s);
+        root = scored.iter().map(|&(m, _)| m).collect();
+        done = scored;
+        if search.stopped || done.first().is_some_and(|&(_, s)| s.abs() > MATE / 2) {
+            break;
+        }
+    }
+    done
+}
+
+/// Moves to mate from a score: positive if the side to move mates.
+pub fn mate_in(score: i32) -> Option<i32> {
+    if score > MATE / 2 {
+        Some((MATE - score + 1) / 2)
+    } else if score < -MATE / 2 {
+        Some(-((MATE + score) / 2))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

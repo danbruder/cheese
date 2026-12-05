@@ -17,11 +17,18 @@ Backend (`src/`):
 - `hub.rs`: live rooms, presence, applying actions, flag timers.
 - `chat.rs`: in-game chat between the two players (spectators read).
 - `engine.rs`: the computer opponent (alpha-beta + piece-square tables, time-capped). Bots are `players` rows with `bot` = level; `hub::bot_turn` plays their moves, auto-declines or accepts draws, accepts rematches.
+- `coach.rs`: coached games vs the computer. `review` scores every move
+  from the position you moved from (`engine::analyse`, full window per
+  root move) and writes a plain-words note (verdict, what it allows, what
+  was better, where you stand), saved per ply in `coach_notes`; `hint`
+  gives a nudge (incl. the threat, via a null move) and the best move.
+  `hub` runs both off the async threads; take-backs drop later notes.
 - `db.rs` + `src/migrations/`: SQLite pools (one writer, readers, WAL) and
   versioned migrations.
 
 Frontend (`frontend/src/`):
-- `Main.elm`: routes, model, update, all views (home, game, account).
+- `Main.elm`: routes, model, update, all views (home, game, account),
+  including the coach card (`viewCoach`) and board arrows (`viewArrows`).
 - `Api.elm`: types, decoders, RPC calls. `Chess.elm`: board helpers
   (tested in `frontend/tests`).
 - `static/index.html`: ports (socket with reconnect, sounds, copy/share,

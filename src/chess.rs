@@ -108,6 +108,15 @@ impl Position {
         crate::engine::best_move(&self.board, &self.hashes, level).map(|mv| display_uci_move(&self.board, mv).to_string())
     }
 
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// Position hashes after each ply (the start first).
+    pub fn hashes(&self) -> &[u64] {
+        &self.hashes
+    }
+
     /// A quick score for `side`, in centipawns.
     pub fn score_for(&self, side: Side) -> i32 {
         let s = crate::engine::evaluate(&self.board);

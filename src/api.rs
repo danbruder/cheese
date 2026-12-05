@@ -78,6 +78,9 @@ struct CreateIn {
     /// Set to play the computer at this level.
     #[serde(default)]
     level: Option<u8>,
+    /// With a level: coach me as I play.
+    #[serde(default)]
+    coach: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +113,9 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
         "suggestName" => Ok(json!({"name": players::suggested_name()})),
         "createGame" => {
             let b: CreateIn = parse(body)?;
-            let tc = TimeControl::parse(&b.clock)?;
+            let coach = b.coach.unwrap_or(false) && b.level.is_some();
+            // Coached games have no clock: take your time, take moves back.
+            let tc = if coach { None } else { TimeControl::parse(&b.clock)? };
             let side = game::pick_side(&b.color);
             let mut g = Game::new(me, side, tc);
             if let Some(level) = b.level {
@@ -120,6 +125,7 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
                 let bot = players::bot(&app.db.write(), level)?;
                 g.join(bot)?;
                 g.bot = Some((side.other(), level));
+                g.coach = coach;
             }
             let id = g.id.clone();
             app.hub.create(g)?;

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 use crate::chat;
+use crate::coach;
 use crate::db::{now_ms, Db};
 use crate::util::oops;
 use crate::game::{Game, Names};
@@ -45,6 +46,9 @@ pub enum Action {
     Rematch,
     Chat { text: String },
     Typing,
+    /// Coached games: a hint for your move, and taking your move back.
+    Hint,
+    TakeBack,
 }
 
 enum Kind {
@@ -105,10 +109,13 @@ impl Hub {
         };
         let names = Names { white: name(game.white), black: name(game.black) };
         let chat = chat::recent(&conn, &game.id, viewer, game.white, game.black).unwrap_or_default();
+        let coached = game.coached().is_some() && viewer.is_some() && viewer.and_then(|v| game.side_of(v)) == game.coached();
+        let notes = if coached { coach::notes(&conn, &game.id).unwrap_or_default() } else { vec![] };
         drop(conn);
         let online = room.online.lock().unwrap().clone();
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
         v["chat"] = Value::Array(chat);
+        v["notes"] = Value::Array(notes);
         v
     }
 
@@ -160,8 +167,16 @@ impl Hub {
             let _ = room.tx.send(());
             return Ok(());
         }
+        if let Action::Hint = action {
+            return self.hint(room, player);
+        }
+        let review = match &action {
+            Action::Move { uci } => Some(uci.clone()),
+            _ => None,
+        };
         let now = now_ms();
         let mut new_game = None;
+        let mut reviewing = None;
         {
             let mut g = room.game.lock().unwrap();
             let before = g.clone();
@@ -178,7 +193,8 @@ impl Hub {
                 Action::OfferDraw => g.offer_draw(player, now),
                 Action::DeclineDraw => g.decline_draw(player),
                 Action::Rematch => g.rematch(player).map(|n| new_game = n),
-                Action::Chat { .. } | Action::Typing => Ok(()),
+                Action::TakeBack => g.take_back(player),
+                Action::Chat { .. } | Action::Typing | Action::Hint => Ok(()),
             };
             if let Err(e) = res {
                 // A failed action may still have ended the game on time.
@@ -211,6 +227,15 @@ impl Hub {
                 n.save(&self.db.write())?;
             }
             g.save(&self.db.write())?;
+            if g.coached().is_some() {
+                coach::forget_after(&self.db.write(), &g.id, g.pos.moves.len())?;
+                if let Some(uci) = review.filter(|_| g.coached() == g.side_of(player)) {
+                    reviewing = Some((before.pos, uci));
+                }
+            }
+        }
+        if let Some((pos, uci)) = reviewing {
+            self.review(room, pos, uci);
         }
         if let Some(n) = new_game {
             let id = n.id.clone();
@@ -237,6 +262,58 @@ impl Hub {
         self.bot_turn(room);
     }
 
+    /// Has the coach look at a move just played from `pos`, and saves the
+    /// note if the move is still on the board by then.
+    fn review(&self, room: &Arc<Room>, pos: crate::chess::Position, uci: String) {
+        let (hub, room) = (self.clone(), room.clone());
+        tokio::spawn(async move {
+            let mut line = pos.moves.clone();
+            let Ok(Some(note)) = tokio::task::spawn_blocking(move || coach::review(&pos, &uci)).await else { return };
+            let g = room.game.lock().unwrap();
+            line.push(g.pos.moves.get(note.ply - 1).cloned().unwrap_or_default());
+            if g.pos.moves.len() < note.ply || g.pos.moves[..note.ply] != line[..] {
+                return; // taken back meanwhile
+            }
+            if let Err(e) = coach::save(&hub.db.write(), &g.id, &note) {
+                tracing::error!(error = %e, "saving a coach note");
+            }
+            drop(g);
+            let _ = room.tx.send(());
+        });
+    }
+
+    /// Works out a hint for the coached player's move (once per position).
+    fn hint(&self, room: &Arc<Room>, player: i64) -> Result<()> {
+        let pos = {
+            let g = room.game.lock().unwrap();
+            let side = g.side_of(player);
+            if side.is_none() || g.coached() != side {
+                return Err(oops("Hints are for coached games."));
+            }
+            if g.status != crate::game::Status::Active || side != Some(g.pos.turn()) {
+                return Err(oops("Hints come on your move."));
+            }
+            if g.hint.as_ref().is_some_and(|h| h.ply == g.pos.moves.len()) {
+                let _ = room.tx.send(());
+                return Ok(());
+            }
+            g.pos.clone()
+        };
+        let room = room.clone();
+        tokio::spawn(async move {
+            let moves = pos.moves.clone();
+            let Ok(Some(hint)) = tokio::task::spawn_blocking(move || coach::hint(&pos)).await else { return };
+            let mut g = room.game.lock().unwrap();
+            if g.pos.moves != moves {
+                return;
+            }
+            g.hint = Some(hint);
+            drop(g);
+            let _ = room.tx.send(());
+        });
+        Ok(())
+    }
+
     /// If it's the computer's move, thinks (off the async threads) and plays
     /// it, unless the game moved on in the meantime.
     fn bot_turn(&self, room: &Arc<Room>) {
@@ -251,7 +328,7 @@ impl Hub {
         let (hub, room) = (self.clone(), room.clone());
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let plies = pos.moves.len();
+            let line = pos.moves.clone();
             let Ok(Some(uci)) = tokio::task::spawn_blocking(move || pos.engine_move(level)).await else { return };
             // Don't answer instantly: a beat feels like a player.
             let beat = std::time::Duration::from_millis(450);
@@ -260,7 +337,7 @@ impl Hub {
             }
             let played = {
                 let mut g = room.game.lock().unwrap();
-                if g.pos.moves.len() != plies || g.pos.turn() != side || g.status != crate::game::Status::Active {
+                if g.pos.moves != line || g.pos.turn() != side || g.status != crate::game::Status::Active {
                     return;
                 }
                 match g.play(bot, &uci, now_ms()) {
@@ -389,5 +466,49 @@ mod tests {
         let n = hub.room(&next).unwrap().unwrap();
         assert_eq!(n.game.lock().unwrap().bot, Some((Side::Black, 2)));
         assert_eq!(n.game.lock().unwrap().white, Some(me));
+    }
+
+    #[tokio::test]
+    async fn the_coach_reviews_hints_and_takes_back() {
+        let db = Db::temp();
+        let hub = Hub::new(db.clone());
+        let (me, bot) = {
+            let c = db.write();
+            (players::create_guest(&c).unwrap().0.id, players::bot(&c, 1).unwrap())
+        };
+        let mut g = Game::new(me, Side::White, None);
+        g.join(bot).unwrap();
+        g.bot = Some((Side::Black, 1));
+        g.coach = true;
+        let room = hub.create(g).unwrap();
+        let until = |f: Box<dyn Fn(&Value) -> bool + Send>| {
+            let (hub, room) = (hub.clone(), room.clone());
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        if f(&hub.view(&room, Some(me))) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    }
+                })
+                .await
+                .expect("in time")
+            }
+        };
+        hub.act(&room, me, Action::Move { uci: "e2e4".into() }).unwrap();
+        until(Box::new(|v| v["notes"].as_array().unwrap().len() == 1 && v["moves"].as_array().unwrap().len() == 2)).await;
+        let v = hub.view(&room, Some(me));
+        assert_eq!(v["coached"], true);
+        assert_eq!(v["notes"][0]["ply"], 1);
+        assert!(hub.view(&room, None)["notes"].as_array().unwrap().is_empty(), "only for the coached player");
+        hub.act(&room, me, Action::Hint).unwrap();
+        until(Box::new(|v| v["hint"]["san"].is_string())).await;
+        hub.act(&room, me, Action::TakeBack).unwrap();
+        let v = hub.view(&room, Some(me));
+        assert_eq!(v["moves"].as_array().unwrap().len(), 0);
+        assert!(v["notes"].as_array().unwrap().is_empty());
+        assert!(v["hint"].is_null());
+        assert!(Game::load(&db.read(), room.game.lock().unwrap().id.as_str()).unwrap().unwrap().coach);
     }
 }

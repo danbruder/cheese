@@ -2,7 +2,9 @@ module Api exposing
     ( ChatMessage
     , Clock
     , Game
+    , Hint
     , Me
+    , Note
     , Player
     , Seat
     , ServerMsg(..)
@@ -112,6 +114,32 @@ type alias Game =
     , rematchOffer : Maybe String
     , rematchId : Maybe String
     , chat : List ChatMessage
+    , coach : Bool
+    , coached : Bool
+    , hint : Maybe Hint
+    , notes : List Note
+    }
+
+
+{-| The coach's take on one of your moves. `ply` counts plies once the move
+is on the board; `eval` is from white's side, in centipawns.
+-}
+type alias Note =
+    { ply : Int
+    , verdict : String
+    , text : String
+    , best : Maybe ( String, String )
+    , reply : Maybe ( String, String )
+    , eval : Int
+    , mate : Maybe Int
+    }
+
+
+type alias Hint =
+    { ply : Int
+    , uci : String
+    , san : String
+    , nudge : String
     }
 
 
@@ -230,6 +258,36 @@ gameDecoder =
         |> maybe "rematchOffer" D.string
         |> maybe "rematchId" D.string
         |> andMap (D.oneOf [ D.field "chat" (D.list chatDecoder), D.succeed [] ])
+        |> andMap (D.oneOf [ D.field "coach" D.bool, D.succeed False ])
+        |> andMap (D.oneOf [ D.field "coached" D.bool, D.succeed False ])
+        |> maybe "hint" hintDecoder
+        |> andMap (D.oneOf [ D.field "notes" (D.list noteDecoder), D.succeed [] ])
+
+
+sanUci : Decoder ( String, String )
+sanUci =
+    D.map2 Tuple.pair (D.field "san" D.string) (D.field "uci" D.string)
+
+
+noteDecoder : Decoder Note
+noteDecoder =
+    D.succeed Note
+        |> field "ply" D.int
+        |> field "verdict" D.string
+        |> field "text" D.string
+        |> maybe "best" sanUci
+        |> maybe "reply" sanUci
+        |> field "eval" D.int
+        |> maybe "mate" D.int
+
+
+hintDecoder : Decoder Hint
+hintDecoder =
+    D.map4 Hint
+        (D.field "ply" D.int)
+        (D.field "uci" D.string)
+        (D.field "san" D.string)
+        (D.field "nudge" D.string)
 
 
 chatDecoder : Decoder ChatMessage
@@ -319,13 +377,14 @@ setName name =
 
 {-| A new game. With a level, the computer takes the other seat.
 -}
-createGame : { clock : String, color : String, level : Maybe Int } -> (Result String String -> msg) -> Cmd msg
-createGame { clock, color, level } =
+createGame : { clock : String, color : String, level : Maybe Int, coach : Bool } -> (Result String String -> msg) -> Cmd msg
+createGame { clock, color, level, coach } =
     rpc "createGame"
         (E.object
             [ ( "clock", E.string clock )
             , ( "color", E.string color )
             , ( "level", level |> Maybe.map E.int |> Maybe.withDefault E.null )
+            , ( "coach", E.bool coach )
             ]
         )
         (D.field "id" D.string)

@@ -934,3 +934,130 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .sheet-sub { margin: 4px 0 14px; min-height: 1.2em; }
 .sheet-close { width: 36px; height: 36px; border-radius: 50%; background: var(--surface-2); font-size: 1.4rem; color: var(--muted); }
 .sheet-close:hover { background: var(--surface-3); color: var(--text); }
+
+/* ------------------------------------------------------------ coach */
+
+/* Verdict colours: one hue per kind of move, used for the mark in the move
+   list, the coach card's badge and the end-of-game tally. */
+.v-great { --v: #6cc7e8; }
+.v-best { --v: var(--green); }
+.v-good { --v: #a9c98a; }
+.v-forced { --v: var(--muted); }
+.v-inaccuracy { --v: #e8c95a; }
+.v-mistake { --v: #f0964a; }
+.v-blunder { --v: var(--red); }
+.v-hint { --v: var(--gold); }
+
+/* Home: the "Coach me" switch under the levels. */
+.coach-toggle {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  text-align: left;
+  transition: background 0.15s, border-color 0.15s;
+}
+.coach-toggle:hover { background: var(--surface-3); }
+.coach-toggle.on { border-color: rgba(244, 185, 66, 0.4); background: rgba(244, 185, 66, 0.08); }
+.switch {
+  flex: none;
+  position: relative;
+  width: 36px; height: 21px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  transition: background 0.2s;
+}
+.switch span {
+  position: absolute; top: 3px; left: 3px;
+  width: 15px; height: 15px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.25s var(--spring), background 0.2s;
+}
+.coach-toggle.on .switch { background: var(--gold); box-shadow: none; }
+.coach-toggle.on .switch span { transform: translateX(15px); background: var(--gold-ink); }
+.coach-toggle-text { display: grid; gap: 1px; }
+.coach-toggle-name { font-weight: 600; font-size: 0.92rem; }
+.coach-toggle-hint { font-size: 0.75rem; color: var(--faint); }
+
+/* The coach card in the game panel. */
+.coach {
+  display: grid; gap: 10px;
+  padding: 12px 12px 10px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  flex: none;
+}
+.coach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.coach-title {
+  font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold);
+}
+.coach-eval {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  font-size: 0.78rem; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.coach-note { display: grid; gap: 6px; min-height: 64px; animation: pop 0.25s var(--spring) both; }
+.coach-line { display: flex; align-items: center; gap: 9px; }
+.verdict {
+  display: grid; place-items: center;
+  min-width: 28px; height: 24px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--v, var(--muted));
+  color: #17130c;
+  font-weight: 800; font-size: 0.82rem;
+}
+.coach-move { font-weight: 700; font-variant-numeric: tabular-nums; }
+.coach-label { color: var(--v, var(--muted)); font-weight: 600; font-size: 0.88rem; }
+.coach-text { margin: 0; font-size: 0.9rem; line-height: 1.45; color: var(--text); }
+.coach-reveal strong { color: var(--gold); }
+.coach-thinking, .coach-empty { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.9rem; }
+.coach-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.coach-link {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem; font-weight: 600;
+  border: 1px solid var(--line-2);
+  transition: background 0.15s;
+}
+.coach-link:hover { background: var(--surface-3); }
+.link-best { color: var(--green); }
+.link-reply { color: var(--red); }
+.coach-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tallies { display: flex; flex-wrap: wrap; gap: 6px; }
+.tally {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px 2px 3px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  font-size: 0.78rem; font-weight: 600;
+}
+.tally-mark {
+  display: grid; place-items: center;
+  min-width: 20px; height: 18px; padding: 0 4px;
+  border-radius: 999px;
+  background: var(--v); color: #17130c; font-weight: 800; font-size: 0.7rem;
+}
+
+/* Marks after coached moves in the move list. */
+.mv-mark { margin-left: 4px; font-weight: 800; font-size: 0.8rem; color: var(--v); }
+.mv.on .mv-mark { color: inherit; }
+.mv-mark.v-good, .mv-mark.v-forced { opacity: 0.7; }
+
+/* Arrows on the board and the hinted piece. */
+.arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+.arrow-show { stroke: rgba(124, 198, 141, 0.85); fill: rgba(124, 198, 141, 0.85); }
+.arrow-hint { stroke: rgba(244, 185, 66, 0.9); fill: rgba(244, 185, 66, 0.9); }
+.arrows g { animation: fade 0.25s both; }
+.sq.hint-sq { box-shadow: inset 0 0 0 calc(var(--board) / 8 * 0.07) rgba(244, 185, 66, 0.95); }
+.sq.hint-sq::before { content: ""; position: absolute; inset: 0; background: rgba(244, 185, 66, 0.3); animation: hintGlow 1.6s ease-in-out infinite; }
+@keyframes hintGlow { 50% { opacity: 0.35; } }
+.chip-coach { color: var(--gold); }

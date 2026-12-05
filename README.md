@@ -24,6 +24,12 @@ the embedded Elm app. Deployed on litehouse.
   SQLite and pings each open socket, which sends its viewer a fresh
   snapshot (`Game::view`). Clocks start once both sides have moved; a timer
   per room ends the game on time even if nobody's connected.
+- **Coaching.** Play the computer with "Coach me" on and the engine looks
+  at every move you make: a verdict (best, good, inaccuracy, mistake,
+  blunder), what your move allows, what was better, with arrows to show
+  both on the board. On your move, Hint gives a nudge (and any threat),
+  then the move; Take back undoes your last move. Coached games have no
+  clock, and only you see the notes.
 - **Draws, resigning, aborting, rematches** are socket actions
   (`hub::Action`). A rematch swaps colours and both pages follow it.
 
