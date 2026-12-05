@@ -33,7 +33,11 @@ Offline (`local/`, `static/local.js`, `static/sw.js`):
 - `static/local.js`: games vs the computer on this device (ids `local-…`,
   kept in localStorage). Plays through the same ports as the game socket;
   rules run on the page, the computer and the coach in two workers.
-  Elm starts one when the server can't be reached (`offline`).
+  Elm starts one when the server can't be reached (`offline`), and then
+  shows only the computer. Back online, `sync` uploads every local game
+  but the one on screen to the `importGame` RPC (replayed through the
+  rules; id = hash of player + local id, so retries are harmless), then
+  drops it and remembers local id -> server id for old links.
 - `static/sw.js`: service worker (served at `/sw.js`) caching the app,
   wasm, pieces and fonts; pages network-first, assets cache-first.
 - `store.rs`: saving/loading games, the games list, coach notes (SQLite).

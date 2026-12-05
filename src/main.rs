@@ -466,6 +466,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offline_games_upload_once_and_only_if_legal() {
+        let app = app();
+        let (_, h, _) = send(&app, rpc_req("me", json!({}), None)).await;
+        let c = cookie_of(&h);
+        // Scholar's mate, played offline with the coach.
+        let game = json!({
+            "localId": "local-1", "level": 2, "you": "white", "coach": true,
+            "moves": ["e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"],
+            "status": "over", "reason": "checkmate",
+            "notes": [{"ply": 7, "verdict": "best", "text": "Checkmate! Well played.", "eval": 2000}],
+        });
+        let (s, _, v) = send(&app, rpc_req("importGame", game.clone(), Some(&c))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let id = v["id"].as_str().unwrap().to_string();
+        let (_, _, again) = send(&app, rpc_req("importGame", game, Some(&c))).await;
+        assert_eq!(again["id"], id.as_str(), "same game, same id");
+        let (_, _, me) = send(&app, rpc_req("me", json!({}), Some(&c))).await;
+        assert_eq!(me["games"].as_array().unwrap().len(), 1);
+        assert_eq!(me["games"][0]["result"], "1-0");
+        assert_eq!(me["games"][0]["black"], "Sharp Cheddar");
+        assert_eq!(store::notes(&app.db.read(), &id).unwrap().len(), 1);
+
+        let bad = json!({"localId": "local-2", "level": 1, "you": "white", "moves": ["e2e5"], "status": "active"});
+        assert_eq!(send(&app, rpc_req("importGame", bad, Some(&c))).await.0, StatusCode::BAD_REQUEST);
+        let resigned = json!({"localId": "local-3", "level": 1, "you": "black", "moves": ["e2e4", "e7e5", "g1f3"], "status": "over", "reason": "resignation"});
+        let (_, _, v) = send(&app, rpc_req("importGame", resigned, Some(&c))).await;
+        let g = game::Game::load(&app.db.read(), v["id"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(g.result.as_deref(), Some("1-0"));
+    }
+
+    #[tokio::test]
     async fn serves_health_and_version() {
         let app = app();
         let res = router(app.clone()).oneshot(Request::get("/healthz").body(Body::empty()).unwrap()).await.unwrap();

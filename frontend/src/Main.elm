@@ -66,6 +66,11 @@ port localNew : JE.Value -> Cmd msg
 port localGames : (D.Value -> msg) -> Sub msg
 
 
+{-| The browser went on or offline (offline games are uploaded on return).
+-}
+port netStatus : (Bool -> msg) -> Sub msg
+
+
 main : Program Flags Model Msg
 main =
     Browser.application
@@ -83,7 +88,7 @@ main =
 
 
 type alias Flags =
-    { origin : String, pieces : String }
+    { origin : String, pieces : String, online : Bool }
 
 
 type Route
@@ -123,6 +128,7 @@ type alias Model =
     , creating : Bool
     , creatingBot : Maybe Int
     , localGames : List Api.Summary
+    , online : Bool
     , play : Maybe PlayState
     , account : AccountForm
     , toast : Maybe ( Int, String )
@@ -238,6 +244,7 @@ init flags url key =
             , creating = False
             , creatingBot = Nothing
             , localGames = []
+            , online = flags.online
             , play = Nothing
             , account = emptyAccount
             , toast = Nothing
@@ -319,6 +326,7 @@ type Msg
     | CreateBot Int
     | StartLocal Int Time.Posix
     | GotLocalGames D.Value
+    | NetStatus Bool
     | ToggleCoach
     | AskHint
     | TakeBack
@@ -448,7 +456,27 @@ update msg model =
             )
 
         GotLocalGames v ->
-            ( { model | localGames = D.decodeValue (D.list Api.summaryDecoder) v |> Result.withDefault model.localGames }, Cmd.none )
+            let
+                games =
+                    D.decodeValue (D.list Api.summaryDecoder) v |> Result.withDefault model.localGames
+            in
+            -- Fewer here means some were uploaded: they're in "Your games" now.
+            ( { model | localGames = games }
+            , if List.length games < List.length model.localGames then
+                Api.me GotMe
+
+              else
+                Cmd.none
+            )
+
+        NetStatus up ->
+            ( { model | online = up }
+            , if up && not model.online then
+                Api.me GotMe
+
+              else
+                Cmd.none
+            )
 
         ToggleCoach ->
             ( { model | coach = not model.coach }, Cmd.none )
@@ -762,7 +790,7 @@ update msg model =
 -}
 offline : Model -> Bool
 offline model =
-    model.me == Nothing && model.loadError /= Nothing
+    not model.online || (model.me == Nothing && model.loadError /= Nothing)
 
 
 myName : Model -> String
@@ -1188,6 +1216,7 @@ subscriptions model =
         [ wsMessage WsMessage
         , wsStatus WsStatus
         , localGames GotLocalGames
+        , netStatus NetStatus
         , if ticking then
             Time.every 100 Tick
 
@@ -1293,7 +1322,7 @@ topbar : Model -> Html Msg
 topbar model =
     header [ class "topbar" ]
         [ logo
-        , case model.me of
+        , case model.me |> Maybe.andThen (\me -> if offline model then Nothing else Just me) of
             Just me ->
                 div [ class "topbar-right" ]
                     [ if me.player.claimed then
@@ -1308,7 +1337,11 @@ topbar model =
                     ]
 
             Nothing ->
-                text ""
+                if offline model then
+                    span [ class "offline-chip" ] [ text "Offline" ]
+
+                else
+                    text ""
         ]
 
 
@@ -1393,12 +1426,20 @@ viewHome : Model -> Html Msg
 viewHome model =
     div [ class "home" ]
         [ section [ class "hero" ]
-            [ div [ class "hero-copy rise" ]
-                [ p [ class "eyebrow" ] [ text "Online chess" ]
-                , h1 [] [ text "Play chess", br [] [], em [] [ text "with a friend." ] ]
-                , p [ class "lede" ] [ text "Start a game, send your friend the link, and play chess right in the browser. No sign up, no downloads. Your games are kept for you." ]
-                , viewNameRow model
-                ]
+            [ if offline model then
+                div [ class "hero-copy rise" ]
+                    [ p [ class "eyebrow" ] [ text "Offline" ]
+                    , h1 [] [ text "Play chess", br [] [], em [] [ text "with the computer." ] ]
+                    , p [ class "lede" ] [ text "No connection, no problem. Play the computer, coach included, right here. Your games are saved on this device and added to your games when you're back online." ]
+                    ]
+
+              else
+                div [ class "hero-copy rise" ]
+                    [ p [ class "eyebrow" ] [ text "Online chess" ]
+                    , h1 [] [ text "Play chess", br [] [], em [] [ text "with a friend." ] ]
+                    , p [ class "lede" ] [ text "Start a game, send your friend the link, and play chess right in the browser. No sign up, no downloads. Your games are kept for you." ]
+                    , viewNameRow model
+                    ]
             , viewNewGame model
             ]
         , viewGames model
@@ -1442,18 +1483,39 @@ viewNameRow model =
 
 viewNewGame : Model -> Html Msg
 viewNewGame model =
+    let
+        off =
+            offline model
+    in
     section [ class "card new-game rise rise-2" ]
-        [ h2 [] [ text "New game" ]
+        [ h2 []
+            [ text
+                (if off then
+                    "Play the computer"
+
+                 else
+                    "New game"
+                )
+            ]
         , p [ class "muted new-game-sub" ] [ text (gameSummary model) ]
-        , button [ class "btn btn-primary btn-big", E.onClick Create, A.disabled (model.creating || model.me == Nothing) ]
-            [ if model.creating then
-                text "Setting up the board…"
+        , if off then
+            -- Games with friends need the server.
+            text ""
+
+          else
+            button [ class "btn btn-primary btn-big", E.onClick Create, A.disabled (model.creating || model.me == Nothing) ]
+                [ if model.creating then
+                    text "Setting up the board…"
+
+                  else
+                    text "Start game"
+                ]
+        , div [ class "vs-computer" ]
+            [ if off then
+                text ""
 
               else
-                text "Start game"
-            ]
-        , div [ class "vs-computer" ]
-            [ span [ class "vs-label" ] [ text "or play the computer" ]
+                span [ class "vs-label" ] [ text "or play the computer" ]
             , div [ class "level-row" ]
                 (botLevels
                     |> List.map
@@ -1486,8 +1548,16 @@ viewNewGame model =
                 ]
             ]
         , div [ class "options" ]
-            [ span [ class "tc-group-name" ] [ text "Clock" ]
-            , div [ class "tc-row" ]
+            [ if off then
+                text ""
+
+              else
+                span [ class "tc-group-name" ] [ text "Clock" ]
+            , if off then
+                text ""
+
+              else
+                div [ class "tc-row" ]
                 (clockOptions
                     |> List.map
                         (\c ->
@@ -1632,7 +1702,11 @@ gameSummary model =
                 _ ->
                     "colours picked at random"
     in
-    clockLabel model.clock ++ ", " ++ side ++ ". You'll get a link to send."
+    if offline model then
+        "Pick a level. " ++ capitalize side ++ ". No connection needed."
+
+    else
+        clockLabel model.clock ++ ", " ++ side ++ ". You'll get a link to send."
 
 
 viewGames : Model -> Html Msg
@@ -1666,6 +1740,16 @@ viewLocalGames model =
 
 viewServerGames : Model -> Html Msg
 viewServerGames model =
+    if offline model then
+        -- Those need the server; this device's games are listed below.
+        text ""
+
+    else
+        viewServerGamesOnline model
+
+
+viewServerGamesOnline : Model -> Html Msg
+viewServerGamesOnline model =
     case model.me of
         Nothing ->
             case model.loadError of

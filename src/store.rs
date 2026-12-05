@@ -141,9 +141,14 @@ pub fn list_for(conn: &Connection, player: i64, limit: i64) -> Result<Vec<Value>
 
 
 pub fn save_note(conn: &Connection, game: &str, note: &Note) -> Result<()> {
+    save_note_json(conn, game, &note.json())
+}
+
+/// A note as JSON (`Note::json`), e.g. one made offline.
+pub fn save_note_json(conn: &Connection, game: &str, note: &Value) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO coach_notes (game_id, ply, note) VALUES (?1, ?2, ?3)",
-        params![game, note.ply as i64, note.json().to_string()],
+        params![game, note["ply"].as_i64().unwrap_or(0), note.to_string()],
     )?;
     Ok(())
 }

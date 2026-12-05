@@ -33,7 +33,7 @@
     addEventListener("DOMContentLoaded", function () {
       var savedPieces = "classic";
       try { savedPieces = localStorage.getItem("cheese-pieces") || "classic"; } catch (e) {}
-      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces } });
+      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false } });
       app.ports.savePieces.subscribe(function (set) {
         try { localStorage.setItem("cheese-pieces", set); } catch (e) {}
       });
@@ -112,6 +112,8 @@
       var local = window.CheeseLocal ? window.CheeseLocal(app, scrollMoves) : null;
       var localOpen = false;
       app.ports.localNew.subscribe(function (opts) { if (local) local.create(opts); });
+      addEventListener("online", function () { app.ports.netStatus.send(true); });
+      addEventListener("offline", function () { app.ports.netStatus.send(false); });
       app.ports.wsOpen.subscribe(function (id) {
         wanted = id;
         clearTimeout(timer);

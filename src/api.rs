@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::app::App;
+use crate::chess::Side;
 use crate::game::{self, Game, TimeControl};
 use crate::players::{self, Player};
 use crate::store;
@@ -84,6 +85,71 @@ struct CreateIn {
     coach: Option<bool>,
 }
 
+/// A game against the computer played offline, uploaded on return.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportIn {
+    local_id: String,
+    level: u8,
+    you: String,
+    #[serde(default)]
+    coach: bool,
+    moves: Vec<String>,
+    status: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    notes: Vec<Value>,
+}
+
+/// Replays an offline game through the same rules as a live one, so only
+/// a game that could have happened gets in. Uploading the same game twice
+/// gives the same id.
+fn import_game(app: &App, me: i64, b: ImportIn) -> Result<Option<String>> {
+    let id = crate::util::sha256(&format!("offline:{me}:{}", b.local_id))[..8].to_string();
+    if Game::load(&app.db.read(), &id)?.is_some() {
+        return Ok(Some(id));
+    }
+    if b.reason.as_deref() == Some("aborted") {
+        return Ok(None);
+    }
+    if !crate::engine::LEVELS.iter().any(|(l, _)| *l == b.level) {
+        return Err(oops("Pick a computer level."));
+    }
+    if b.moves.len() > 1500 || b.notes.len() > 1500 {
+        return Err(oops("That game is too long."));
+    }
+    let side = Side::parse(&b.you).ok_or_else(|| oops("Which side were you?"))?;
+    let bot = players::bot(&app.db.write(), b.level)?;
+    let mut g = Game::new(me, side, None);
+    g.id = id.clone();
+    g.join(bot)?;
+    g.bot = Some((side.other(), b.level));
+    g.coach = b.coach;
+    for (i, m) in b.moves.iter().enumerate() {
+        let who = if i.is_multiple_of(2) == (side == Side::White) { me } else { bot };
+        g.play(who, m, 0).map_err(|_| oops("That game doesn't add up."))?;
+    }
+    if g.status == game::Status::Active && b.status == "over" {
+        match b.reason.as_deref() {
+            Some("resignation") => g.resign(me, 0)?,
+            Some("agreement") => {
+                g.offer_draw(me, 0)?;
+                g.offer_draw(bot, 0)?;
+            }
+            _ => {}
+        }
+    }
+    let conn = app.db.write();
+    g.save(&conn)?;
+    if g.coach {
+        for n in b.notes.iter().filter(|n| n["ply"].as_u64().is_some_and(|p| p >= 1 && p as usize <= g.pos.moves.len())) {
+            store::save_note_json(&conn, &id, n)?;
+        }
+    }
+    Ok(Some(id))
+}
+
 #[derive(Deserialize)]
 struct Credentials {
     email: String,
@@ -131,6 +197,10 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             let id = g.id.clone();
             app.hub.create(g)?;
             Ok(json!({"id": id}))
+        }
+        "importGame" => {
+            let b: ImportIn = parse(body)?;
+            Ok(json!({"id": import_game(app, me, b)?}))
         }
         "claim" => {
             let b: Credentials = parse(body)?;

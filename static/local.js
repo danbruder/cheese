@@ -74,6 +74,24 @@
     try { localStorage.setItem(KEY, JSON.stringify(games)); } catch (e) {}
   }
   function get(id) { return all()[id] || null; }
+  function drop(id) {
+    var games = all();
+    delete games[id];
+    try { localStorage.setItem(KEY, JSON.stringify(games)); } catch (e) {}
+  }
+
+  // Uploaded games: local id -> the server's id, so old links still work.
+  var SYNCED = "cheese-local-synced";
+  function synced() {
+    try { return JSON.parse(localStorage.getItem(SYNCED) || "{}") || {}; } catch (e) { return {}; }
+  }
+  function markSynced(local, remote) {
+    var m = synced();
+    m[local] = remote;
+    var keys = Object.keys(m);
+    keys.slice(0, Math.max(0, keys.length - 200)).forEach(function (k) { delete m[k]; });
+    try { localStorage.setItem(SYNCED, JSON.stringify(m)); } catch (e) {}
+  }
 
   self.CheeseLocal = function (app, shown) {
     var rules = null; // on the page: quick
@@ -144,9 +162,50 @@
       });
     }
 
+    // Back online: upload this device's games to your games on the server
+    // (it replays them through the same rules). The game on screen waits
+    // until you leave it.
+    var syncing = false;
+    function sync() {
+      if (syncing || !navigator.onLine) return;
+      var games = all();
+      var ids = Object.keys(games).filter(function (id) { return id !== open; });
+      if (!ids.length) return;
+      syncing = true;
+      var uploaded = 0;
+      ids.reduce(function (chain, id) {
+        return chain.then(function (go) {
+          if (!go) return false;
+          var s = games[id];
+          return fetch("/rpc/importGame", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ localId: s.id, level: s.level, you: s.you, coach: s.coach, moves: s.moves, status: s.status, reason: s.reason, notes: s.notes }),
+          }).then(function (r) {
+            if (r.status >= 500) return false; // try again later
+            return r.json().catch(function () { return {}; }).then(function (body) {
+              // A game the server refuses (4xx) can never get in: let it go.
+              if (r.ok && body.id) markSynced(s.id, body.id);
+              drop(s.id);
+              uploaded += 1;
+              return true;
+            });
+          }, function () { return false; });
+        });
+      }, Promise.resolve(true)).then(function () {
+        syncing = false;
+        if (uploaded) sendList();
+      });
+    }
+
     sendList();
+    sync();
+    addEventListener("online", sync);
+    document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") sync(); });
 
     return {
+      sync: sync,
       isLocal: function (id) { return /^local-/.test(id); },
 
       create: function (opts) {
@@ -160,10 +219,13 @@
 
       open: function (id) {
         open = id;
+        sync();
         Promise.resolve(pending[id]).then(function () { return rulesReady; }).then(function (call) {
           if (open !== id) return;
           var s = get(id);
           app.ports.wsStatus.send(true);
+          var moved = synced()[id];
+          if (!s && moved) { location.replace("/g/" + moved); return; }
           if (!s) { app.ports.wsMessage.send({ type: "error", message: "That game isn't on this device." }); return; }
           show(call({ op: "view", state: s }));
           botTurn(id);
@@ -172,7 +234,7 @@
         });
       },
 
-      close: function () { open = null; },
+      close: function () { open = null; sync(); },
 
       send: function (msg) {
         var id = open;
