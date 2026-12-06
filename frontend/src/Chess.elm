@@ -5,6 +5,7 @@ module Chess exposing
     , destinations
     , fileOf
     , formatClock
+    , grades
     , isPromotion
     , pieceAt
     , pieceColor
@@ -105,6 +106,33 @@ destinations legal from =
     legal
         |> List.filter (\m -> String.left 2 m == name)
         |> List.filterMap (\m -> squareFromName (String.slice 2 4 m))
+
+
+{-| The coach's grade (0 best .. 4 bad) for each square the piece on `from`
+can go to, from its grades by UCI move. A promotion square takes the best
+of its promotions.
+-}
+grades : Dict.Dict String Int -> Int -> Dict.Dict Int Int
+grades byMove from =
+    let
+        name =
+            squareName from
+    in
+    Dict.foldl
+        (\m g acc ->
+            if String.left 2 m == name then
+                case squareFromName (String.slice 2 4 m) of
+                    Just to ->
+                        Dict.update to (\old -> Just (min g (Maybe.withDefault g old))) acc
+
+                    Nothing ->
+                        acc
+
+            else
+                acc
+        )
+        Dict.empty
+        byMove
 
 
 isPromotion : List String -> Int -> Int -> Bool

@@ -45,6 +45,9 @@ pub struct Saved {
     pub notes: Vec<Value>,
     #[serde(default)]
     pub hint: Option<Value>,
+    /// The coach's grades for every move on your turn.
+    #[serde(default)]
+    pub ranks: Option<Value>,
     #[serde(default)]
     pub updated: i64,
 }
@@ -79,6 +82,7 @@ impl Saved {
                 nudge: h["nudge"].as_str()?.into(),
             })
         });
+        g.ranks = self.ranks.clone().and_then(|r| serde_json::from_value(r).ok());
         Ok(g)
     }
 
@@ -92,6 +96,7 @@ impl Saved {
         self.rematch_offer = g.rematch_offer.map(|s| s.name().into());
         self.rematch_id = g.rematch_id.clone();
         self.hint = g.hint.as_ref().map(Hint::json);
+        self.ranks = g.ranks.as_ref().map(|r| r.json());
         let plies = self.moves.len() as u64;
         self.notes.retain(|n| n["ply"].as_u64().is_some_and(|p| p <= plies));
         self.updated = now_ms();
@@ -151,6 +156,7 @@ fn new_game(id: &str, level: u8, color: &str, coach: bool, name: &str) -> Saved 
         rematch_id: None,
         notes: vec![],
         hint: None,
+        ranks: None,
         updated: 0,
     };
     s.updated = now_ms();
@@ -279,6 +285,10 @@ fn run(req: &Value) -> anyhow::Result<Value> {
             let pos = Position::replay(&moves_of(&req["moves"]))?;
             json!({"hint": coach::hint(&pos).map(|h| h.json())})
         }
+        "ranks" => {
+            let pos = Position::replay(&moves_of(&req["moves"]))?;
+            json!({"ranks": coach::ranks(&pos).map(|r| r.json())})
+        }
         // Putting their answers into a game, unless it moved on meanwhile.
         "play" => {
             let mut s = state(req)?;
@@ -307,6 +317,16 @@ fn run(req: &Value) -> anyhow::Result<Value> {
             let fits = s.moves == moves_of(&req["moves"]) && s.status == "active";
             if fits {
                 s.hint = Some(req["hint"].clone()).filter(|h| !h.is_null());
+            }
+            let mut a = answer(&s);
+            a["changed"] = json!(fits);
+            a
+        }
+        "setRanks" => {
+            let mut s = state(req)?;
+            let fits = s.moves == moves_of(&req["moves"]) && s.status == "active";
+            if fits {
+                s.ranks = Some(req["ranks"].clone()).filter(|r| !r.is_null());
             }
             let mut a = answer(&s);
             a["changed"] = json!(fits);
@@ -362,6 +382,9 @@ mod tests {
         assert_eq!(c["view"]["notes"].as_array().unwrap().len(), 1);
 
         let h = call(json!({"op": "hint", "moves": c["state"]["moves"]}));
+        let r = call(json!({"op": "ranks", "moves": c["state"]["moves"]}));
+        let rs = call(json!({"op": "setRanks", "state": c["state"], "ranks": r["ranks"], "moves": c["state"]["moves"]}));
+        assert!(rs["view"]["ranks"]["moves"].as_object().is_some_and(|m| !m.is_empty()), "{}", rs["view"]);
         let d = call(json!({"op": "setHint", "state": c["state"], "hint": h["hint"], "moves": c["state"]["moves"]}));
         assert!(d["view"]["hint"]["san"].is_string(), "{}", d["view"]);
 

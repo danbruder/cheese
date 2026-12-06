@@ -1068,3 +1068,17 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .sq.hint-sq::before { content: ""; position: absolute; inset: 0; background: rgba(244, 185, 66, 0.3); animation: hintGlow 1.6s ease-in-out infinite; }
 @keyframes hintGlow { 50% { opacity: 0.35; } }
 .chip-coach { color: var(--gold); }
+
+/* Coach: where the selected piece can go, tinted by how good each move is.
+   Best moves get a soft green, good ones a lighter green, fine ones the
+   usual dot, dubious ones fade, bad ones go faintly red. */
+.sq.rank-0::before { content: ""; position: absolute; inset: 0; background: rgba(96, 170, 92, 0.22); }
+.sq.target.rank-0::after { background: rgba(62, 140, 64, 0.78); width: 34%; height: 34%; }
+.sq.target.rank-1::after { background: rgba(62, 140, 64, 0.45); }
+.sq.target.rank-3::after { background: rgba(40, 25, 5, 0.14); }
+.sq.target.rank-4::after { background: rgba(196, 64, 44, 0.32); }
+.sq.target-capture.rank-0::after { box-shadow: inset 0 0 0 calc(var(--board) / 9 * 0.1) rgba(62, 140, 64, 0.8); }
+.sq.target-capture.rank-1::after { box-shadow: inset 0 0 0 calc(var(--board) / 9 * 0.08) rgba(62, 140, 64, 0.48); }
+.sq.target-capture.rank-3::after { box-shadow: inset 0 0 0 calc(var(--board) / 9 * 0.08) rgba(40, 25, 5, 0.15); }
+.sq.target-capture.rank-4::after { box-shadow: inset 0 0 0 calc(var(--board) / 9 * 0.08) rgba(196, 64, 44, 0.36); }
+.sq.hover.target[class*="rank-"]::after { filter: brightness(1.15); }

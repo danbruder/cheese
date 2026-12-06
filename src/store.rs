@@ -95,6 +95,7 @@ impl Game {
             bot,
             coach,
             hint: None,
+            ranks: None,
         }))
     }
 }

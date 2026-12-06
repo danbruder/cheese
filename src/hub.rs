@@ -26,6 +26,8 @@ pub struct Room {
     online: Mutex<HashMap<i64, usize>>,
     sockets: AtomicU64,
     timer: AtomicU64,
+    /// The moves the coach is grading right now, so it starts once.
+    ranking: Mutex<Option<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -71,6 +73,7 @@ impl Hub {
             online: Mutex::default(),
             sockets: AtomicU64::new(0),
             timer: AtomicU64::new(0),
+            ranking: Mutex::default(),
         })
     }
 
@@ -315,6 +318,42 @@ impl Hub {
         Ok(())
     }
 
+    /// On the coached player's turn, grades every move they could make
+    /// (off the async threads), so the board can show which are good.
+    fn rank(&self, room: &Arc<Room>) {
+        let pos = {
+            let g = room.game.lock().unwrap();
+            let Some(side) = g.coached() else { return };
+            if g.status != crate::game::Status::Active || g.pos.turn() != side {
+                return;
+            }
+            if g.ranks.as_ref().is_some_and(|r| r.ply == g.pos.moves.len()) {
+                return;
+            }
+            let mut ranking = room.ranking.lock().unwrap();
+            if ranking.as_ref() == Some(&g.pos.moves) {
+                return;
+            }
+            *ranking = Some(g.pos.moves.clone());
+            g.pos.clone()
+        };
+        let room = room.clone();
+        tokio::spawn(async move {
+            let moves = pos.moves.clone();
+            let ranks = tokio::task::spawn_blocking(move || coach::ranks(&pos)).await.ok().flatten();
+            let mut g = room.game.lock().unwrap();
+            let mut ranking = room.ranking.lock().unwrap();
+            if ranking.as_ref() == Some(&moves) {
+                *ranking = None;
+            }
+            drop(ranking);
+            let Some(ranks) = ranks.filter(|_| g.pos.moves == moves) else { return };
+            g.ranks = Some(ranks);
+            drop(g);
+            let _ = room.tx.send(());
+        });
+    }
+
     /// If it's the computer's move, thinks (off the async threads) and plays
     /// it, unless the game moved on in the meantime.
     fn bot_turn(&self, room: &Arc<Room>) {
@@ -322,6 +361,8 @@ impl Hub {
             let g = room.game.lock().unwrap();
             let Some((side, level)) = g.bot else { return };
             if g.status != crate::game::Status::Active || g.pos.turn() != side {
+                drop(g);
+                self.rank(room);
                 return;
             }
             (side, level, g.player(side).unwrap_or_default(), g.pos.clone())
@@ -497,7 +538,11 @@ mod tests {
                 .expect("in time")
             }
         };
+        // On your turn the coach grades every move.
+        until(Box::new(|v| v["ranks"]["ply"] == 0 && v["ranks"]["moves"]["e2e4"].is_u64())).await;
+        assert!(hub.view(&room, None)["ranks"].is_null(), "only for the coached player");
         hub.act(&room, me, Action::Move { uci: "e2e4".into() }).unwrap();
+        until(Box::new(|v| v["ranks"]["ply"] == 2)).await;
         until(Box::new(|v| v["notes"].as_array().unwrap().len() == 1 && v["moves"].as_array().unwrap().len() == 2)).await;
         let v = hub.view(&room, Some(me));
         assert_eq!(v["coached"], true);
@@ -510,6 +555,7 @@ mod tests {
         assert_eq!(v["moves"].as_array().unwrap().len(), 0);
         assert!(v["notes"].as_array().unwrap().is_empty());
         assert!(v["hint"].is_null());
+        until(Box::new(|v| v["ranks"]["ply"] == 0)).await;
         assert!(Game::load(&db.read(), room.game.lock().unwrap().id.as_str()).unwrap().unwrap().coach);
     }
 }

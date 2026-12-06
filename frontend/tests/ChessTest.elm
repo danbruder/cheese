@@ -1,6 +1,7 @@
 module ChessTest exposing (suite)
 
 import Chess
+import Dict
 import Expect
 import Test exposing (Test, describe, test)
 
@@ -24,6 +25,11 @@ suite =
             \_ ->
                 Chess.destinations [ "e2e3", "e2e4", "g1f3" ] 12
                     |> Expect.equal [ 20, 28 ]
+        , test "grades by destination, best promotion wins" <|
+            \_ ->
+                Chess.grades (Dict.fromList [ ( "e7e8q", 0 ), ( "e7e8n", 3 ), ( "e7d8r", 2 ), ( "e7d8q", 1 ), ( "g1f3", 0 ) ]) 52
+                    |> Dict.toList
+                    |> Expect.equal [ ( 59, 1 ), ( 60, 0 ) ]
         , test "a plain move" <|
             \_ ->
                 Chess.applyMove "e2e4" start

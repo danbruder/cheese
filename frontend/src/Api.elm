@@ -3,6 +3,7 @@ module Api exposing
     , Clock
     , Game
     , Hint
+    , Ranks
     , Me
     , Note
     , Player
@@ -27,6 +28,7 @@ module Api exposing
 game's websocket (`serverMsgDecoder`); everything else is `POST /rpc/{method}`.
 -}
 
+import Dict
 import Http
 import Json.Decode as D exposing (Decoder)
 import Json.Encode as E
@@ -118,6 +120,7 @@ type alias Game =
     , coach : Bool
     , coached : Bool
     , hint : Maybe Hint
+    , ranks : Maybe Ranks
     , notes : List Note
     }
 
@@ -141,6 +144,15 @@ type alias Hint =
     , uci : String
     , san : String
     , nudge : String
+    }
+
+
+{-| The coach's grade for every move on your turn, by UCI: 0 is the best,
+then good, fine, dubious, bad.
+-}
+type alias Ranks =
+    { ply : Int
+    , moves : Dict.Dict String Int
     }
 
 
@@ -262,6 +274,7 @@ gameDecoder =
         |> andMap (D.oneOf [ D.field "coach" D.bool, D.succeed False ])
         |> andMap (D.oneOf [ D.field "coached" D.bool, D.succeed False ])
         |> maybe "hint" hintDecoder
+        |> maybe "ranks" ranksDecoder
         |> andMap (D.oneOf [ D.field "notes" (D.list noteDecoder), D.succeed [] ])
 
 
@@ -289,6 +302,13 @@ hintDecoder =
         (D.field "uci" D.string)
         (D.field "san" D.string)
         (D.field "nudge" D.string)
+
+
+ranksDecoder : Decoder Ranks
+ranksDecoder =
+    D.map2 Ranks
+        (D.field "ply" D.int)
+        (D.field "moves" (D.dict D.int))
 
 
 chatDecoder : Decoder ChatMessage

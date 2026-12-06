@@ -5,6 +5,7 @@ import Browser
 import Browser.Events
 import Browser.Navigation as Nav
 import Chess
+import Dict
 import Html exposing (..)
 import Html.Attributes as A exposing (class, classList)
 import Html.Events as E
@@ -2214,6 +2215,20 @@ viewBoard set p g board flipped =
                 _ ->
                     []
 
+        -- In a coached game, the coach's grade for each square the selected
+        -- piece can go to: the better moves stand out a little.
+        grades =
+            case ( p.selected, g.ranks ) of
+                ( Just sq, Just r ) ->
+                    if live && g.coached && r.ply == List.length g.moves && canMove p g then
+                        Chess.grades r.moves sq
+
+                    else
+                        Dict.empty
+
+                _ ->
+                    Dict.empty
+
         checkSq =
             if live && p.optimistic == Nothing then
                 g.check |> Maybe.andThen Chess.squareFromName
@@ -2285,6 +2300,7 @@ viewBoard set p g board flipped =
                                 , ( "target-capture", isTarget && occupied )
                                 , ( "hover", hoverSq == Just sq && isTarget )
                                 , ( "hint-sq", hintSq == Just sq )
+                                , ( "rank-" ++ String.fromInt (Dict.get sq grades |> Maybe.withDefault 2), isTarget && Dict.member sq grades )
                                 ]
                             ]
                             [ if col == 0 then

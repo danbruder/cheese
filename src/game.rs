@@ -80,6 +80,8 @@ pub struct Game {
     pub coach: bool,
     /// The last hint asked for (live only).
     pub hint: Option<crate::coach::Hint>,
+    /// Every legal move graded on the coached player's turn (live only).
+    pub ranks: Option<crate::coach::Ranks>,
 }
 
 /// What a viewer can do changes what the browser shows, so each one gets
@@ -111,6 +113,7 @@ impl Game {
             bot: None,
             coach: false,
             hint: None,
+            ranks: None,
         }
     }
 
@@ -162,6 +165,7 @@ impl Game {
         self.draw_offer = None;
         self.rematch_offer = None;
         self.hint = None;
+        self.ranks = None;
         Ok(())
     }
 
@@ -373,6 +377,7 @@ impl Game {
         let last = self.pos.moves.last().map(|m| json!([&m[0..2], &m[2..4]]));
         let coached = viewer.is_some() && you.is_some() && you == self.coached();
         let hint = self.hint.as_ref().filter(|h| coached && h.ply == self.pos.moves.len() && self.status == Status::Active);
+        let ranks = self.ranks.as_ref().filter(|r| coached && r.ply == self.pos.moves.len() && self.status == Status::Active);
         let legal = if self.status == Status::Active && you == Some(self.pos.turn()) { self.pos.legal_moves() } else { vec![] };
         json!({
             "id": self.id,
@@ -403,6 +408,7 @@ impl Game {
             "coach": self.coach,
             "coached": coached,
             "hint": hint.map(|h| h.json()),
+            "ranks": ranks.map(|r| r.json()),
         })
     }
 

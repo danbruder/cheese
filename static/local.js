@@ -100,6 +100,7 @@
     var open = null; // the id of the local game on screen
     var pending = {}; // games being set up: id -> promise
     var thinking = {}; // game id -> moves the computer is thinking about
+    var ranking = {}; // game id -> moves the coach is grading
 
     function show(res) {
       if (res.error && !res.view) { app.ports.wsMessage.send({ type: "error", message: res.error }); return; }
@@ -136,8 +137,26 @@
           var now = get(id);
           if (!now || !r.uci) return;
           var res = rules({ op: "play", state: now, uci: r.uci, expect: s.moves });
-          if (res.changed) { put(res.state); show(res); sendList(); }
+          if (res.changed) { put(res.state); show(res); sendList(); rank(id); }
         }, wait);
+      });
+    }
+
+    // On your turn in a coached game, the coach grades every move you could
+    // make, so the board can show which are good.
+    function rank(id) {
+      var s = get(id);
+      if (!s || !s.coach || s.status !== "active" || turn(s) !== s.you) return;
+      if (s.ranks && s.ranks.ply === s.moves.length) return;
+      var key = s.moves.join(" ");
+      if (ranking[id] === key) return;
+      ranking[id] = key;
+      coach({ op: "ranks", moves: s.moves }).then(function (r) {
+        if (ranking[id] === key) delete ranking[id];
+        var now = get(id);
+        if (!now || !r.ranks) return;
+        var res = rules({ op: "setRanks", state: now, ranks: r.ranks, moves: s.moves });
+        if (res.changed) { put(res.state); show(res); }
       });
     }
 
@@ -229,6 +248,7 @@
           if (!s) { app.ports.wsMessage.send({ type: "error", message: "That game isn't on this device." }); return; }
           show(call({ op: "view", state: s }));
           botTurn(id);
+          rank(id);
         }).catch(function () {
           app.ports.wsMessage.send({ type: "error", message: "Couldn't load the computer. Open Cheese once online first." });
         });
@@ -247,7 +267,7 @@
         if (res.created) put(res.created);
         show(res);
         if (res.review) review(id, res.review);
-        if (!res.error) { botTurn(id); sendList(); }
+        if (!res.error) { botTurn(id); rank(id); sendList(); }
       },
     };
   };

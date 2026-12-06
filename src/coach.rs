@@ -86,6 +86,23 @@ pub struct Hint {
     pub nudge: String,
 }
 
+/// Every legal move for the side to move, graded so the board can tint the
+/// squares a piece could go to: 0 is the best (or as good), then good,
+/// fine, dubious and bad, on the same scale as a note's verdict.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Ranks {
+    /// Plies played in the position they're for.
+    pub ply: usize,
+    /// UCI move -> grade.
+    pub moves: std::collections::BTreeMap<String, u8>,
+}
+
+impl Ranks {
+    pub fn json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
 impl Hint {
     pub fn json(&self) -> Value {
         json!({"ply": self.ply, "uci": self.uci, "san": self.san, "nudge": self.nudge})
@@ -305,6 +322,36 @@ pub fn review(pos: &Position, uci_move: &str) -> Option<Note> {
     })
 }
 
+/// How long the coach looks at the position on your turn to grade moves.
+const RANK: Duration = Duration::from_millis(700);
+
+/// Grades every legal move in `pos` for the side to move.
+pub fn ranks(pos: &Position) -> Option<Ranks> {
+    let board = pos.board();
+    let lines = analyse(board, pos.hashes(), RANK, DEPTH);
+    let &(_, best) = lines.first()?;
+    let moves = lines
+        .iter()
+        .map(|&(mv, score)| {
+            let lost = chances(best) - chances(score);
+            let grade = if score >= best || lost < 0.02 {
+                0
+            } else if lost < 0.06 {
+                1
+            } else if lost < 0.12 {
+                2
+            } else if lost < 0.25 {
+                3
+            } else {
+                4
+            };
+            let losing_mate = mate_in(score).is_some_and(|n| n < 0) && !mate_in(best).is_some_and(|n| n < 0);
+            (uci(board, mv), if losing_mate { 4 } else { grade })
+        })
+        .collect();
+    Some(Ranks { ply: pos.moves.len(), moves })
+}
+
 /// A hint for the side to move: the best move, and a nudge that points
 /// the way without giving it away.
 pub fn hint(pos: &Position) -> Option<Hint> {
@@ -370,6 +417,17 @@ mod tests {
     fn a_normal_opening_move_is_fine() {
         let n = review(&Position::default(), "e2e4").unwrap();
         assert!(n.verdict <= Verdict::Good, "{:?}: {}", n.verdict, n.text);
+    }
+
+    #[test]
+    fn ranks_grade_every_move() {
+        // Scholar's mate is on: Qxf7# is the best, hanging the queen is bad.
+        let p = pos("e2e4 e7e5 f1c4 b8c6 d1h5 g8f6");
+        let r = ranks(&p).unwrap();
+        assert_eq!(r.ply, 6);
+        assert_eq!(r.moves.len(), p.legal_moves().len());
+        assert_eq!(r.moves["h5f7"], 0);
+        assert_eq!(r.moves["h5h4"], 4, "{:?}", r.moves);
     }
 
     #[test]
