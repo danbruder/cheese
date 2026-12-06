@@ -33,7 +33,12 @@
     addEventListener("DOMContentLoaded", function () {
       var savedPieces = "classic";
       try { savedPieces = localStorage.getItem("cheese-pieces") || "classic"; } catch (e) {}
-      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false } });
+      var coachHelp = true;
+      try { coachHelp = localStorage.getItem("cheese-coach-help") !== "off"; } catch (e) {}
+      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false, coachHelp: coachHelp } });
+      app.ports.saveCoachHelp.subscribe(function (on) {
+        try { localStorage.setItem("cheese-coach-help", on ? "on" : "off"); } catch (e) {}
+      });
       app.ports.savePieces.subscribe(function (set) {
         try { localStorage.setItem("cheese-pieces", set); } catch (e) {}
       });

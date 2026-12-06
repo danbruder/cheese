@@ -57,6 +57,9 @@ port checkVersion : () -> Cmd msg
 port savePieces : String -> Cmd msg
 
 
+port saveCoachHelp : Bool -> Cmd msg
+
+
 {-| A game against the computer on this device (no connection needed).
 -}
 port localNew : JE.Value -> Cmd msg
@@ -89,7 +92,7 @@ main =
 
 
 type alias Flags =
-    { origin : String, pieces : String, online : Bool }
+    { origin : String, pieces : String, online : Bool, coachHelp : Bool }
 
 
 type Route
@@ -126,6 +129,7 @@ type alias Model =
     , clock : String
     , color : String
     , coach : Bool
+    , coachHelp : Bool
     , creating : Bool
     , creatingBot : Maybe Int
     , localGames : List Api.Summary
@@ -184,6 +188,8 @@ type alias PlayState =
     , toast : Maybe ( Api.ChatMessage, Int )
     , hintLevel : Int
     , arrow : Maybe ( Int, String )
+    , hintAsked : Maybe Int
+    , coachHelp : Bool
     }
 
 
@@ -212,6 +218,8 @@ newPlay id name =
     , toast = Nothing
     , hintLevel = 0
     , arrow = Nothing
+    , hintAsked = Nothing
+    , coachHelp = False
     }
 
 
@@ -246,6 +254,7 @@ init flags url key =
             , creatingBot = Nothing
             , localGames = []
             , online = flags.online
+            , coachHelp = flags.coachHelp
             , play = Nothing
             , account = emptyAccount
             , toast = Nothing
@@ -329,6 +338,7 @@ type Msg
     | GotLocalGames D.Value
     | NetStatus Bool
     | ToggleCoach
+    | ToggleCoachHelp
     | AskHint
     | TakeBack
     | ShowArrow Int String
@@ -481,6 +491,25 @@ update msg model =
 
         ToggleCoach ->
             ( { model | coach = not model.coach }, Cmd.none )
+
+        ToggleCoachHelp ->
+            let
+                on =
+                    not model.coachHelp
+
+                m =
+                    { model | coachHelp = on }
+            in
+            case m.play of
+                Just p ->
+                    let
+                        ( p2, cmd ) =
+                            autoHint m p
+                    in
+                    ( { m | play = Just p2 }, Cmd.batch [ saveCoachHelp on, cmd ] )
+
+                Nothing ->
+                    ( m, saveCoachHelp on )
 
         AskHint ->
             withPlay model
@@ -1041,8 +1070,56 @@ receive g at p model =
 
             else
                 p2
+        ( p4, hintCmd ) =
+            autoHint model p3
     in
-    ( { model | play = Just p3 }, Cmd.batch [ moveSound, statusSound, chatSound, follow ] )
+    ( { model | play = Just p4 }, Cmd.batch [ moveSound, statusSound, chatSound, follow, hintCmd ] )
+
+
+{-| With the coach's help on, a coached game shows the hint and the best
+move on your turn without asking: ask the coach once per position.
+-}
+autoHint : Model -> PlayState -> ( PlayState, Cmd Msg )
+autoHint model p =
+    case p.game of
+        Just g ->
+            let
+                ply =
+                    List.length g.moves
+
+                fresh =
+                    g.hint |> Maybe.map (\h -> h.ply == ply) |> Maybe.withDefault False
+            in
+            if helping model g && g.status == Active && g.you == Just g.turn && not fresh && p.hintAsked /= Just ply then
+                ( { p | hintAsked = Just ply }, action "hint" )
+
+            else
+                ( p, Cmd.none )
+
+        Nothing ->
+            ( p, Cmd.none )
+
+
+helping : Model -> Game -> Bool
+helping model g =
+    model.coachHelp && g.coached
+
+
+{-| The play state as the views see it: with the coach's help on, the hint
+and the move are always showing.
+-}
+withHelp : Model -> PlayState -> PlayState
+withHelp model p =
+    case p.game of
+        Just g ->
+            if helping model g then
+                { p | hintLevel = 2, coachHelp = True }
+
+            else
+                p
+
+        Nothing ->
+            p
 
 
 canMove : PlayState -> Game -> Bool
@@ -1910,7 +1987,11 @@ pencil =
 
 
 viewPlay : Model -> PlayState -> Html Msg
-viewPlay model p =
+viewPlay model rawPlay =
+    let
+        p =
+            withHelp model rawPlay
+    in
     case p.game of
         Nothing ->
             div [ class "play loading" ]
@@ -2220,7 +2301,7 @@ viewBoard set p g board flipped =
         grades =
             case ( p.selected, g.ranks ) of
                 ( Just sq, Just r ) ->
-                    if live && g.coached && r.ply == List.length g.moves && canMove p g then
+                    if live && p.coachHelp && g.coached && r.ply == List.length g.moves && canMove p g then
                         Chess.grades r.moves sq
 
                     else
@@ -3116,8 +3197,7 @@ viewCoach ps g =
                 Nothing ->
                     text ""
 
-        body =
-            if showingHint then
+        hintBody =
                 case hint of
                     Just h ->
                         div [ class "coach-note coach-hint", A.attribute "aria-live" "polite" ]
@@ -3133,7 +3213,7 @@ viewCoach ps g =
                     Nothing ->
                         div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Thinking about your position…" ]
 
-            else
+        noteBody =
                 case ( note, lastMine ) of
                     ( Just n, Just ply ) ->
                         let
@@ -3176,7 +3256,28 @@ viewCoach ps g =
 
                     _ ->
                         div [ class "coach-note coach-empty" ]
-                            [ text "I'll look at every move you make and tell you how it went. Stuck? Ask for a hint." ]
+                            [ text
+                                (if ps.coachHelp then
+                                    "I'll show you the best move on your turn, and tell you how each move went."
+
+                                 else
+                                    "I'll look at every move you make and tell you how it went. Stuck? Ask for a hint."
+                                )
+                            ]
+
+        body =
+            if showingHint && ps.coachHelp then
+                if lastMine == Nothing then
+                    hintBody
+
+                else
+                    div [ class "coach-stack" ] [ noteBody, hintBody ]
+
+            else if showingHint then
+                hintBody
+
+            else
+                noteBody
 
         counts =
             [ "great", "best", "good", "inaccuracy", "mistake", "blunder" ]
@@ -3194,6 +3295,20 @@ viewCoach ps g =
         [ div [ class "coach-head" ]
             [ span [ class "coach-title" ] [ text "Coach" ]
             , evalChip
+            , button
+                [ classList [ ( "help-toggle", True ), ( "on", ps.coachHelp ) ]
+                , E.onClick ToggleCoachHelp
+                , A.attribute "role" "switch"
+                , A.attribute "aria-checked"
+                    (if ps.coachHelp then
+                        "true"
+
+                     else
+                        "false"
+                    )
+                , A.title "Show the best move and rank your options on every turn"
+                ]
+                [ span [ class "help-toggle-label" ] [ text "Show moves" ], span [ class "switch" ] [ span [] [] ] ]
             ]
         , body
         , if g.status == Over && not (List.isEmpty counts) then
@@ -3202,7 +3317,11 @@ viewCoach ps g =
           else
             text ""
         , div [ class "coach-actions" ]
-            [ button
+            [ if ps.coachHelp then
+                text ""
+
+              else
+                button
                 [ class "btn btn-ghost btn-small"
                 , E.onClick AskHint
                 , A.disabled (not yourTurn || (showingHint && ps.hintLevel >= 2))
