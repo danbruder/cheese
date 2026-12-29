@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -24,6 +24,8 @@ pub struct Room {
     /// Who just typed in the chat (not saved, not part of the snapshot).
     pub typing: broadcast::Sender<i64>,
     online: Mutex<HashMap<i64, usize>>,
+    /// Which players' pages say they're in the game's video call.
+    calling: Mutex<HashSet<i64>>,
     sockets: AtomicU64,
     timer: AtomicU64,
     /// The moves the coach is grading right now, so it starts once.
@@ -49,6 +51,8 @@ pub enum Action {
     Rematch,
     Chat { text: String },
     Typing,
+    /// You're in the video call now, or out of it.
+    Call { on: bool },
     /// Coached games: a hint for your move, and taking your move back.
     Hint,
     TakeBack,
@@ -71,6 +75,7 @@ impl Hub {
             tx: broadcast::channel(16).0,
             typing: broadcast::channel(16).0,
             online: Mutex::default(),
+            calling: Mutex::default(),
             sockets: AtomicU64::new(0),
             timer: AtomicU64::new(0),
             ranking: Mutex::default(),
@@ -118,6 +123,11 @@ impl Hub {
         drop(conn);
         let online = room.online.lock().unwrap().clone();
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
+        // The video call, for its two players.
+        if let (Some(id), Some(me)) = (game.call(), viewer.filter(|v| game.side_of(*v).is_some())) {
+            let calling = room.calling.lock().unwrap();
+            v["call"] = serde_json::json!({ "id": id, "you": calling.contains(&me), "them": calling.iter().any(|p| *p != me) });
+        }
         v["chat"] = Value::Array(chat);
         v["notes"] = Value::Array(notes);
         v
@@ -136,6 +146,9 @@ impl Hub {
             let mut online = room.online.lock().unwrap();
             if let Some(n) = online.get_mut(&p) {
                 *n = n.saturating_sub(1);
+                if *n == 0 {
+                    room.calling.lock().unwrap().remove(&p);
+                }
             }
             drop(online);
             let _ = room.tx.send(());
@@ -156,6 +169,21 @@ impl Hub {
         if let Action::Typing = action {
             if room.game.lock().unwrap().side_of(player).is_some() {
                 let _ = room.typing.send(player);
+            }
+            return Ok(());
+        }
+        if let Action::Call { on } = action {
+            let theirs = {
+                let g = room.game.lock().unwrap();
+                g.call().is_some() && g.side_of(player).is_some()
+            };
+            if theirs {
+                let mut calling = room.calling.lock().unwrap();
+                let changed = if on { calling.insert(player) } else { calling.remove(&player) };
+                drop(calling);
+                if changed {
+                    let _ = room.tx.send(());
+                }
             }
             return Ok(());
         }
@@ -198,7 +226,7 @@ impl Hub {
                 Action::DeclineDraw => g.decline_draw(player),
                 Action::Rematch => g.rematch(player).map(|n| new_game = n),
                 Action::TakeBack => g.take_back(player),
-                Action::Chat { .. } | Action::Typing | Action::Hint => Ok(()),
+                Action::Chat { .. } | Action::Typing | Action::Call { .. } | Action::Hint => Ok(()),
             };
             if let Err(e) = res {
                 // A failed action may still have ended the game on time.

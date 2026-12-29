@@ -1,5 +1,6 @@
 module Api exposing
-    ( ChatMessage
+    ( Call
+    , ChatMessage
     , Clock
     , Game
     , Hint
@@ -96,6 +97,16 @@ type alias ChatMessage =
     }
 
 
+{-| The two players' video call: who's in it. The same id carries on through
+rematches.
+-}
+type alias Call =
+    { id : String
+    , you : Bool
+    , them : Bool
+    }
+
+
 type alias Game =
     { id : String
     , status : Status
@@ -122,6 +133,7 @@ type alias Game =
     , hint : Maybe Hint
     , ranks : Maybe Ranks
     , notes : List Note
+    , call : Maybe Call
     }
 
 
@@ -276,6 +288,7 @@ gameDecoder =
         |> maybe "hint" hintDecoder
         |> maybe "ranks" ranksDecoder
         |> andMap (D.oneOf [ D.field "notes" (D.list noteDecoder), D.succeed [] ])
+        |> maybe "call" (D.map3 Call (D.field "id" D.string) (D.field "you" D.bool) (D.field "them" D.bool))
 
 
 sanUci : Decoder ( String, String )

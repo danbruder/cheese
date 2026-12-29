@@ -11,6 +11,7 @@ mod db;
 mod engine;
 mod game;
 mod hub;
+mod piper;
 mod players;
 mod store;
 mod util;
@@ -46,7 +47,14 @@ async fn main() -> anyhow::Result<()> {
     let path = env("DATABASE_PATH").unwrap_or_else(|| "data/cheese.db".into());
     let db = db::Db::open(&path)?;
     let secure = env("INSECURE_COOKIES").is_none() && !cfg!(debug_assertions);
-    let app = App::new(db, secure);
+    let piper = match (env("PIPER_URL"), env("PIPER_KEY")) {
+        (Some(url), Some(key)) => Some(piper::Piper { url: url.trim_end_matches('/').into(), key }),
+        _ => {
+            tracing::info!("PIPER_URL and PIPER_KEY aren't both set: no video calls");
+            None
+        }
+    };
+    let app = App::new(db, piper, secure);
     let port = env("PORT").unwrap_or_else(|| "8080".into());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -359,6 +367,7 @@ fn page(app: &App, headers: &HeaderMap, title: &str, description: &str) -> Respo
     };
     let html = String::from_utf8_lossy(&html)
         .replace("__BUILD__", BUILD)
+        .replace("__PIPER__", &escape(app.piper.as_ref().map(|p| p.url.as_str()).unwrap_or_default()))
         .replace("__TITLE__", &escape(title))
         .replace("__DESCRIPTION__", &escape(description));
     let mut res = html.into_response();
@@ -394,7 +403,7 @@ mod tests {
     use tower::ServiceExt;
 
     fn app() -> App {
-        App::new(db::Db::temp(), false)
+        App::new(db::Db::temp(), Some(piper::Piper { url: "https://piper.example".into(), key: "a-key".into() }), false)
     }
 
     async fn send(app: &App, req: Request<Body>) -> (StatusCode, HeaderMap, Value) {
@@ -544,6 +553,7 @@ mod tests {
         assert_eq!(g["status"], "waiting");
         assert_eq!(g["you"], "white");
 
+        let bob_too = bob.clone();
         let mut b = connect(bob).await;
         let g = next_state(&mut b).await;
         assert_eq!(g["you"], Value::Null);
@@ -562,6 +572,20 @@ mod tests {
         }
         assert_eq!(g["sans"][0], "e4");
         assert_eq!(g["legal"].as_array().unwrap().len(), 20);
+
+        // A video call: each player hears about the other joining it, and
+        // only the players get tickets.
+        assert_eq!(g["call"], json!({"id": id, "you": false, "them": false}));
+        a.send(M::Text(r#"{"type":"call","on":true}"#.into())).await.unwrap();
+        let mut g = next_state(&mut b).await;
+        while g["call"]["them"] != true {
+            g = next_state(&mut b).await;
+        }
+        let (s, _, v) = send(&app, rpc_req("callTicket", json!({"id": id}), Some(&bob_too))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["ticket"].as_str().unwrap().split('.').count(), 3);
+        let (s, _, _) = send(&app, rpc_req("callTicket", json!({"id": id}), None)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "not for people watching");
 
         // An illegal move gets an error and the current state back.
         b.send(M::Text(r#"{"type":"move","uci":"e7e4"}"#.into())).await.unwrap();

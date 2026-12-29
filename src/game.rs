@@ -69,6 +69,9 @@ pub struct Game {
     pub black_ms: i64,
     pub turn_started_ms: Option<i64>,
     pub rematch_id: Option<String>,
+    /// The video call its players share, when it began in an earlier game
+    /// (rematches stay in the same call).
+    pub call_id: Option<String>,
     pub pos: Position,
     // Live only (not saved): open offers.
     pub draw_offer: Option<Side>,
@@ -107,6 +110,7 @@ impl Game {
             black_ms: base,
             turn_started_ms: None,
             rematch_id: None,
+            call_id: None,
             pos: Position::default(),
             draw_offer: None,
             rematch_offer: None,
@@ -125,6 +129,13 @@ impl Game {
         } else {
             None
         }
+    }
+
+    /// The call for this game's two players: none against the computer, or
+    /// until there are two.
+    pub fn call(&self) -> Option<&str> {
+        let two_people = self.white.is_some() && self.black.is_some() && self.bot.is_none();
+        two_people.then(|| self.call_id.as_deref().unwrap_or(&self.id))
     }
 
     pub fn player(&self, side: Side) -> Option<i64> {
@@ -351,6 +362,7 @@ impl Game {
                 g.status = Status::Active;
                 g.bot = self.bot.map(|(s, l)| (s.other(), l));
                 g.coach = self.coach;
+                g.call_id = self.call().map(String::from);
                 self.rematch_id = Some(g.id.clone());
                 self.rematch_offer = None;
                 Ok(Some(g))
@@ -487,6 +499,7 @@ mod tests {
         let r = g.rematch(2).unwrap().unwrap();
         assert_eq!((r.white, r.black), (Some(2), Some(1)));
         assert_eq!(g.rematch_id.as_deref(), Some(r.id.as_str()));
+        assert_eq!((g.call(), r.call()), (Some(g.id.as_str()), Some(g.id.as_str())), "the call carries on");
 
         let mut g = active(None);
         g.play(1, "e2e4", 0).unwrap();

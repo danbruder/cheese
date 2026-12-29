@@ -1100,3 +1100,46 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .help-toggle.on .switch span { transform: translateX(12px); background: var(--gold-ink); }
 .coach-stack { display: grid; gap: 10px; }
 .coach-stack > .coach-note + .coach-note { padding-top: 10px; border-top: 1px solid var(--line); min-height: 0; }
+
+/* ------------------------------------------------------------ video calls */
+
+.call-btn {
+  flex: none; margin-left: auto;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-width: 44px; height: 44px; padding: 0 12px;
+  border-radius: 12px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-weight: 700;
+  transition: background 0.2s, color 0.2s;
+}
+.call-btn:hover { background: var(--surface-3); color: var(--text); }
+.call-btn.ringing { color: var(--gold-ink); background: linear-gradient(180deg, var(--gold-hi), var(--gold)); border-color: transparent; animation: ring 1.6s infinite; }
+@keyframes ring { from { box-shadow: 0 0 0 0 rgba(244, 185, 66, 0.5); } to { box-shadow: 0 0 0 12px rgba(244, 185, 66, 0); } }
+.toast-call { display: flex; align-items: center; gap: 14px; width: max-content; padding-right: 10px; }
+.toast-join { padding: 6px 16px; border-radius: 10px; background: var(--gold); color: var(--gold-ink); }
+.call-icon {
+  width: 21px; height: 21px; background: currentColor;
+  --cam: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.75-.43L16 10.5M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z'/%3E%3C/svg%3E");
+  -webkit-mask: var(--cam) center / contain no-repeat; mask: var(--cam) center / contain no-repeat;
+}
+
+/* Room for a call: Piper's embed.js sets --piper-top and --piper-right, and
+   says how the call is shown in data-piper on <html>. */
+.app { padding: var(--piper-top, 0px) var(--piper-right, 0px) 0 0; }
+.topbar { top: var(--piper-top, 0px); }
+.ctoast-wrap { top: calc(max(env(safe-area-inset-top, 0px), var(--piper-top, 0px)) + 12px); right: var(--piper-right, 0px); }
+html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 420px), calc(100dvh - var(--piper-top) - 240px), 760px); }
+@media (max-width: 1240px) {
+  html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 60px), calc(100dvh - 230px), 640px); grid-template-columns: 1fr; justify-items: center; }
+  html[data-piper="split"] .panel { width: var(--board); height: auto; min-height: 0; }
+}
+/* On a phone the call sits where the top bar was, and the board shrinks if
+   it must, so both players and the whole board stay in view. */
+@media (max-width: 700px) and (orientation: portrait) {
+  html:is([data-piper="strip"], [data-piper="split"]) .topbar { display: none; }
+  html:is([data-piper="strip"], [data-piper="split"]) .main { padding-top: 6px; }
+  html:is([data-piper="strip"], [data-piper="split"]) .play { --board: min(calc(100vw - 20px), calc(100dvh - var(--piper-top) - 136px)); }
+  html:is([data-piper="strip"], [data-piper="split"]) .board-col { gap: 6px; }
+}

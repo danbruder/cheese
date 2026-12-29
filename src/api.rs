@@ -85,6 +85,12 @@ struct CreateIn {
     coach: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct CallIn {
+    /// The game.
+    id: String,
+}
+
 /// A game against the computer played offline, uploaded on return.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,6 +207,14 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
         "importGame" => {
             let b: ImportIn = parse(body)?;
             Ok(json!({"id": import_game(app, me, b)?}))
+        }
+        // Into the video call with your opponent.
+        "callTicket" => {
+            let b: CallIn = parse(body)?;
+            let piper = app.piper.as_ref().ok_or_else(|| oops("Video calls aren't set up here."))?;
+            let game = Game::load(&app.db.read(), &b.id)?.ok_or_else(|| oops("There's no such game."))?;
+            let call = game.call().filter(|_| game.side_of(me).is_some()).ok_or_else(|| oops("Only the two players can call each other."))?;
+            Ok(json!({"ticket": piper.ticket(call, me, &ctx.player.name)}))
         }
         "claim" => {
             let b: Credentials = parse(body)?;

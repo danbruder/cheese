@@ -16,6 +16,10 @@ Backend (`src/`):
 - `chess.rs`: the rules (cozy-chess), SAN, endings, board encoding.
 - `hub.rs`: live rooms, presence, applying actions, flag timers.
 - `chat.rs`: in-game chat between the two players (spectators read).
+- `piper.rs`: signs tickets for the video call between a game's players.
+  Piper (github.com/danbruder/piper, its `docs/embedding.md`) does the rest.
+  The hub only knows who says they're in (`Action::Call`), so the other can
+  be rung; a rematch keeps its game's `call_id`, so the call carries on.
 - `engine.rs`: the computer opponent (alpha-beta + piece-square tables, time-capped). Bots are `players` rows with `bot` = level; `hub::bot_turn` plays their moves, auto-declines or accepts draws, accepts rematches.
 - `coach.rs`: coached games vs the computer. `review` scores every move
   from the position you moved from (`engine::analyse`, full window per
@@ -52,7 +56,9 @@ Frontend (`frontend/src/`):
   (tested in `frontend/tests`).
 - `static/index.html`: ports (socket with reconnect, sounds, copy/share,
   version polling) and the board pointer tagging (`cheeseX/Y`, the pointer as a fraction of the board).
-- `static/app.css` is the whole design system.
+- `static/app.css` is the whole design system. Its last section makes room
+  for a call, from what Piper's `embed.js` sets on `<html>`: `data-piper`,
+  `--piper-top`, `--piper-right`. A call must never cover the board.
 
 ## Rules
 
