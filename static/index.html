@@ -114,6 +114,35 @@
           }
         };
       }
+      // ---- The live socket, open on every page: it says you're online, and
+      // brings your friends, who's around and invites to play.
+      var liveFor = null, live = null, liveRetry = 0, liveTimer = null;
+      function connectLive() {
+        clearTimeout(liveTimer);
+        if (liveFor === null || live) return;
+        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/live");
+        live = s;
+        s.onopen = function () { liveRetry = 0; checkVersion(); };
+        s.onmessage = function (e) {
+          if (live !== s) return;
+          try { app.ports.liveMessage.send(JSON.parse(e.data)); } catch (err) {}
+        };
+        s.onclose = function () {
+          if (live !== s) return;
+          live = null;
+          liveRetry = Math.min(liveRetry + 1, 6);
+          liveTimer = setTimeout(connectLive, [500, 1000, 2000, 5000, 10000, 20000][liveRetry - 1]);
+        };
+      }
+      // The cookie says who you are, so a new player needs a new socket.
+      app.ports.liveAs.subscribe(function (id) {
+        liveFor = id;
+        if (live) { var old = live; live = null; old.close(); }
+        connectLive();
+      });
+      addEventListener("online", connectLive);
+      document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") connectLive(); });
+
       // Games against the computer on this device (ids "local-…") play
       // through the same ports, with no connection (static/local.js).
       var local = window.CheeseLocal ? window.CheeseLocal(app, scrollMoves) : null;

@@ -15,7 +15,9 @@ use crate::coach;
 use crate::db::{now_ms, Db};
 use crate::util::oops;
 use crate::game::{Game, Names};
+use crate::friends;
 use crate::players;
+use crate::presence::Presence;
 use crate::store;
 
 pub struct Room {
@@ -35,6 +37,7 @@ pub struct Room {
 #[derive(Clone)]
 pub struct Hub {
     db: Db,
+    presence: Presence,
     rooms: Arc<Mutex<HashMap<String, Arc<Room>>>>,
 }
 
@@ -65,8 +68,8 @@ enum Kind {
 }
 
 impl Hub {
-    pub fn new(db: Db) -> Hub {
-        Hub { db, rooms: Arc::default() }
+    pub fn new(db: Db, presence: Presence) -> Hub {
+        Hub { db, presence, rooms: Arc::default() }
     }
 
     fn wrap(game: Game) -> Arc<Room> {
@@ -120,6 +123,14 @@ impl Hub {
         let chat = chat::recent(&conn, &game.id, viewer, game.white, game.black).unwrap_or_default();
         let coached = game.coached().is_some() && viewer.is_some() && viewer.and_then(|v| game.side_of(v)) == game.coached();
         let notes = if coached { store::notes(&conn, &game.id).unwrap_or_default() } else { vec![] };
+        // How you stand with the person you're playing, and who a waiting
+        // game was made for.
+        let them = viewer.and_then(|v| game.side_of(v)).and_then(|s| game.player(s.other()));
+        let friend = match (viewer, them) {
+            (Some(me), Some(them)) if game.bot.is_none() => friends::between(&conn, me, them).ok(),
+            _ => None,
+        };
+        let invited = if viewer == Some(game.creator) && them.is_none() { friends::invited(&conn, &game.id).ok().flatten() } else { None };
         drop(conn);
         let online = room.online.lock().unwrap().clone();
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
@@ -128,9 +139,38 @@ impl Hub {
             let calling = room.calling.lock().unwrap();
             v["call"] = serde_json::json!({ "id": id, "you": calling.contains(&me), "them": calling.iter().any(|p| *p != me) });
         }
+        v["friend"] = serde_json::json!(friend);
+        v["invited"] = serde_json::json!(invited.map(|(name, declined)| serde_json::json!({ "name": name, "declined": declined })));
         v["chat"] = Value::Array(chat);
         v["notes"] = Value::Array(notes);
         v
+    }
+
+    /// Whether a player has this game open.
+    pub fn is_here(&self, id: &str, player: i64) -> bool {
+        let room = self.rooms.lock().unwrap().get(id).cloned();
+        room.is_some_and(|r| r.online.lock().unwrap().get(&player).copied().unwrap_or(0) > 0)
+    }
+
+    /// The game against another person each of these players is in right now
+    /// (it's going, and they have it open).
+    pub fn playing(&self) -> HashMap<i64, String> {
+        let rooms: Vec<_> = self.rooms.lock().unwrap().values().cloned().collect();
+        let mut out = HashMap::new();
+        for room in rooms {
+            let (id, players) = {
+                let g = room.game.lock().unwrap();
+                if g.status != crate::game::Status::Active || g.bot.is_some() {
+                    continue;
+                }
+                (g.id.clone(), [g.white, g.black])
+            };
+            let online = room.online.lock().unwrap();
+            for p in players.into_iter().flatten().filter(|p| online.get(p).copied().unwrap_or(0) > 0) {
+                out.insert(p, id.clone());
+            }
+        }
+        out
     }
 
     pub fn connect(&self, room: &Arc<Room>, player: Option<i64>) {
@@ -138,6 +178,7 @@ impl Hub {
         if let Some(p) = player {
             *room.online.lock().unwrap().entry(p).or_default() += 1;
             let _ = room.tx.send(());
+            self.presence.bump();
         }
     }
 
@@ -152,6 +193,7 @@ impl Hub {
             }
             drop(online);
             let _ = room.tx.send(());
+            self.presence.bump();
         }
         if room.sockets.fetch_sub(1, Ordering::SeqCst) == 1 {
             // Nobody's watching: forget the room (it's all in the database),
@@ -209,6 +251,7 @@ impl Hub {
         let now = now_ms();
         let mut new_game = None;
         let mut reviewing = None;
+        let started_or_ended;
         {
             let mut g = room.game.lock().unwrap();
             let before = g.clone();
@@ -234,6 +277,7 @@ impl Hub {
                     g.save(&self.db.write())?;
                     drop(g);
                     self.changed(room);
+                    self.presence.bump();
                 }
                 return Err(e);
             }
@@ -259,6 +303,7 @@ impl Hub {
                 n.save(&self.db.write())?;
             }
             g.save(&self.db.write())?;
+            started_or_ended = g.status != before.status;
             if g.coached().is_some() {
                 store::forget_notes_after(&self.db.write(), &g.id, g.pos.moves.len())?;
                 if let Some(uci) = review.filter(|_| g.coached() == g.side_of(player)) {
@@ -276,6 +321,9 @@ impl Hub {
             self.bot_turn(&next);
         }
         self.changed(room);
+        if started_or_ended {
+            self.presence.bump();
+        }
         Ok(())
     }
 
@@ -448,6 +496,7 @@ impl Hub {
             };
             if flagged {
                 let _ = room.tx.send(());
+                hub.presence.bump();
             } else {
                 hub.arm(&room);
             }
@@ -464,7 +513,7 @@ mod tests {
     #[tokio::test]
     async fn flag_falls_on_its_own() {
         let db = Db::temp();
-        let hub = Hub::new(db.clone());
+        let hub = Hub::new(db.clone(), Presence::default());
         let (a, b) = {
             let c = db.write();
             (players::create_guest(&c).unwrap().0.id, players::create_guest(&c).unwrap().0.id)
@@ -497,7 +546,7 @@ mod tests {
     #[tokio::test]
     async fn the_computer_answers_and_rematches() {
         let db = Db::temp();
-        let hub = Hub::new(db.clone());
+        let hub = Hub::new(db.clone(), Presence::default());
         let (me, bot) = {
             let c = db.write();
             (players::create_guest(&c).unwrap().0.id, players::bot(&c, 2).unwrap())
@@ -541,7 +590,7 @@ mod tests {
     #[tokio::test]
     async fn the_coach_reviews_hints_and_takes_back() {
         let db = Db::temp();
-        let hub = Hub::new(db.clone());
+        let hub = Hub::new(db.clone(), Presence::default());
         let (me, bot) = {
             let c = db.write();
             (players::create_guest(&c).unwrap().0.id, players::bot(&c, 1).unwrap())

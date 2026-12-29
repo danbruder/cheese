@@ -9,10 +9,12 @@ mod chess;
 mod coach;
 mod db;
 mod engine;
+mod friends;
 mod game;
 mod hub;
 mod piper;
 mod players;
+mod presence;
 mod store;
 mod util;
 
@@ -73,10 +75,12 @@ fn router(app: App) -> Router {
         .route("/version", get(version))
         .route("/rpc/{method}", post(rpc))
         .route("/ws/{id}", get(ws))
+        .route("/live", get(live))
         .route("/assets/{*file}", get(asset))
         .route("/favicon.ico", get(|h: HeaderMap| async move { serve("icon.svg", &h) }))
         .route("/apple-touch-icon.png", get(|h: HeaderMap| async move { serve("icon-180.png", &h) }))
         .route("/g/{id}", get(game_page))
+        .route("/f/{code}", get(friend_page))
         // At the root so it can keep every page offline.
         .route("/sw.js", get(|h: HeaderMap| async move { serve("sw.js", &h) }))
         .fallback(get(index))
@@ -134,17 +138,82 @@ async fn rpc(State(app): State<App>, Path(method): Path<String>, headers: Header
 
 // ------------------------------------------------------------ websocket
 
+/// Cross-site pages can open sockets with our cookie: only allow our own.
+fn same_site(headers: &HeaderMap) -> bool {
+    let (Some(origin), Some(host)) = (headers.get(header::ORIGIN), headers.get(header::HOST)) else { return true };
+    let (origin, host) = (origin.to_str().unwrap_or(""), host.to_str().unwrap_or(""));
+    origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) == Some(host)
+}
+
+/// Every open page keeps one of these. It counts the player as online and
+/// sends `api::live_view` whenever it changes. The page only listens.
+async fn live(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if !same_site(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match Ctx::peek(&app, &headers) {
+        Some(p) => upgrade.on_upgrade(move |socket| live_loop(app, p.id, socket)),
+        None => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+async fn live_loop(app: App, me: i64, socket: WebSocket) {
+    use std::time::Duration;
+    use tokio::time::Instant;
+    /// A laptop that goes to sleep never closes its sockets: after this long
+    /// without even a pong, its player isn't online any more.
+    const SILENCE: Duration = Duration::from_secs(30);
+    const PING: Duration = Duration::from_secs(10);
+
+    let (mut tx, mut rx) = socket.split();
+    let mut pulse = app.presence.subscribe();
+    let _here = app.presence.arrive(me);
+    let mut ping = tokio::time::interval_at(Instant::now() + PING, PING);
+    let mut seen = Instant::now();
+    let mut last = String::new();
+    loop {
+        pulse.borrow_and_update();
+        match api::live_view(&app, me).map(|v| v.to_string()) {
+            Ok(v) if v != last => {
+                if tx.send(Message::Text(v.clone().into())).await.is_err() {
+                    return;
+                }
+                last = v;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "live view failed"),
+        }
+        // Until something may have changed.
+        loop {
+            tokio::select! {
+                msg = rx.next() => {
+                    let Some(Ok(_)) = msg else { return };
+                    seen = Instant::now();
+                }
+                changed = pulse.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    // Let a burst of changes settle into one update.
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    break;
+                }
+                _ = ping.tick() => {
+                    let sent = tokio::time::timeout(Duration::from_secs(5), tx.send(Message::Ping(Bytes::new()))).await;
+                    if seen.elapsed() > SILENCE || !matches!(sent, Ok(Ok(()))) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One socket per open game page. The server sends `{"type":"state"}`
 /// snapshots; the page sends actions (`hub::Action`).
 async fn ws(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    // Cross-site pages can open sockets with our cookie: only allow our own.
-    if let (Some(origin), Some(host)) = (headers.get(header::ORIGIN), headers.get(header::HOST)) {
-        let origin = origin.to_str().unwrap_or("");
-        let host = host.to_str().unwrap_or("");
-        let same = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) == Some(host);
-        if !same {
-            return StatusCode::FORBIDDEN.into_response();
-        }
+    if !same_site(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let player = Ctx::peek(&app, &headers).map(|p| p.id);
     let room = match app.hub.room(&id) {
@@ -395,6 +464,15 @@ async fn game_page(State(app): State<App>, Path(id): Path<String>, headers: Head
     }
 }
 
+/// A friend link previews as an invitation from its owner.
+async fn friend_page(State(app): State<App>, Path(code): Path<String>, headers: HeaderMap) -> Response {
+    let owner = friends::by_code(&app.db.read(), &code).ok().flatten();
+    match owner {
+        Some((_, name)) => page(&app, &headers, &format!("Be friends with {name} · Cheese"), "Add each other, then play chess whenever you're both online."),
+        None => page(&app, &headers, "Cheese · play chess with a friend", TAGLINE),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +590,107 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let res = router(app).oneshot(Request::get("/version").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// Friends by link, seeing each other online, and starting a game.
+    #[tokio::test]
+    async fn friends_invite_each_other() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
+        type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+        let app = app();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(std::future::IntoFuture::into_future(axum::serve(listener, router(app.clone()))));
+        let connect = |path: String, cookie: String| async move {
+            let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
+            req.headers_mut().insert("cookie", cookie.parse().unwrap());
+            tokio_tungstenite::connect_async(req).await.map(|c| c.0)
+        };
+        async fn until(ws: &mut Ws, ok: impl Fn(&Value) -> bool) -> Value {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let M::Text(t) = ws.next().await.expect("open").unwrap() {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if ok(&v) {
+                            return v;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("in time")
+        }
+
+        let (_, h, v) = send(&app, rpc_req("me", json!({}), None)).await;
+        let (ann, ann_id) = (cookie_of(&h), v["player"]["id"].clone());
+        let (_, h, v) = send(&app, rpc_req("me", json!({}), None)).await;
+        let (bo, bo_id) = (cookie_of(&h), v["player"]["id"].clone());
+        send(&app, rpc_req("setName", json!({"name": "Bo"}), Some(&bo))).await;
+        assert!(connect("/live".into(), "cheese_id=nobody".into()).await.is_err());
+
+        let mut a = connect("/live".into(), ann.clone()).await.unwrap();
+        until(&mut a, |v| v["friends"] == json!([])).await;
+        let invite = json!({"id": bo_id, "clock": "5+0", "color": "white"});
+        let (s, _, _) = send(&app, rpc_req("invite", invite.clone(), Some(&ann))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "not friends yet");
+
+        let (_, _, v) = send(&app, rpc_req("friendCode", json!({}), Some(&ann))).await;
+        let link = json!({"code": v["code"]});
+        let (_, _, v) = send(&app, rpc_req("friendLink", link.clone(), Some(&bo))).await;
+        assert_eq!(v["status"], "none");
+        send(&app, rpc_req("addByLink", link, Some(&bo))).await;
+        let v = until(&mut a, |v| v["friends"][0]["status"] == "friend").await;
+        assert_eq!(v["friends"][0], json!({"id": bo_id, "name": "Bo", "status": "friend", "online": false, "game": null}));
+        let (s, _, _) = send(&app, rpc_req("invite", invite.clone(), Some(&ann))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "not online");
+
+        let mut b = connect("/live".into(), bo.clone()).await.unwrap();
+        until(&mut a, |v| v["friends"][0]["online"] == true).await;
+
+        // Not now: Ann's told.
+        let (s, _, v) = send(&app, rpc_req("invite", invite.clone(), Some(&ann))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let first = v["id"].as_str().unwrap().to_string();
+        let mut game = connect(format!("/ws/{first}"), ann.clone()).await.unwrap();
+        until(&mut game, |v| v["game"]["invited"] == json!({"name": "Bo", "declined": false})).await;
+        let v = until(&mut b, |v| v["invites"][0]["game"] == first.as_str()).await;
+        assert_eq!(v["invites"][0]["you"], "black");
+        assert_eq!(v["invites"][0]["clock"], json!({"base": 300000, "inc": 0}));
+        let no = json!({"id": first, "accept": false});
+        assert_eq!(send(&app, rpc_req("answerInvite", no.clone(), Some(&ann))).await.0, StatusCode::BAD_REQUEST, "not Ann's to answer");
+        assert_eq!(send(&app, rpc_req("answerInvite", no, Some(&bo))).await.0, StatusCode::OK);
+        let v = until(&mut game, |v| v["game"]["status"] == "over").await;
+        assert_eq!(v["game"]["invited"]["declined"], true);
+        until(&mut b, |v| v["invites"] == json!([])).await;
+
+        // An invite stops ringing when Ann leaves, and rings again after.
+        let (_, _, v) = send(&app, rpc_req("invite", invite.clone(), Some(&ann))).await;
+        let second = v["id"].as_str().unwrap().to_string();
+        let mut game = connect(format!("/ws/{second}"), ann.clone()).await.unwrap();
+        until(&mut b, |v| v["invites"][0]["game"] == second.as_str()).await;
+        game.close(None).await.unwrap();
+        until(&mut b, |v| v["invites"] == json!([])).await;
+        let mut game = connect(format!("/ws/{second}"), ann.clone()).await.unwrap();
+        until(&mut b, |v| v["invites"][0]["game"] == second.as_str()).await;
+
+        // Bo asks Ann at the same time: they get the one game.
+        let (_, _, v) = send(&app, rpc_req("invite", json!({"id": ann_id, "clock": "none", "color": "white"}), Some(&bo))).await;
+        assert_eq!(v["id"], second.as_str());
+        let v = until(&mut game, |v| v["game"]["status"] == "active").await;
+        assert_eq!(v["game"]["black"]["name"], "Bo");
+        assert_eq!(v["game"]["friend"], "friend");
+        let _bo_game = connect(format!("/ws/{second}"), bo.clone()).await.unwrap();
+        until(&mut a, |v| v["friends"][0]["game"] == second.as_str()).await;
+
+        // Unfriended, it shows in the open game, where you can ask again.
+        send(&app, rpc_req("removeFriend", json!({"id": bo_id}), Some(&ann))).await;
+        until(&mut game, |v| v["game"]["friend"] == "none").await;
+        send(&app, rpc_req("addFriend", json!({"id": second}), Some(&ann))).await;
+        until(&mut b, |v| v["friends"][0]["status"] == "incoming").await;
+        send(&app, rpc_req("acceptFriend", json!({"id": ann_id}), Some(&bo))).await;
+        until(&mut a, |v| v["friends"][0]["status"] == "friend").await;
+        drop(b);
+        until(&mut a, |v| v["friends"][0]["online"] == false).await;
     }
 
     /// Two browsers play over real sockets.

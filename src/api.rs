@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 
 use crate::app::App;
 use crate::chess::Side;
+use crate::friends;
 use crate::game::{self, Game, TimeControl};
+use crate::hub::Action;
 use crate::players::{self, Player};
 use crate::store;
 use crate::util::oops;
@@ -64,6 +66,46 @@ impl Ctx {
     }
 }
 
+/// What every open page is kept up to date with (`/live`): your friends and
+/// what they're up to, people you could add, and games you're invited to.
+pub fn live_view(app: &App, me: i64) -> Result<Value> {
+    let conn = app.db.read();
+    let friends = friends::list(&conn, me)?;
+    let played = friends::played(&conn, me, 4)?;
+    let invites = friends::invites(&conn, me)?;
+    drop(conn);
+    let playing = app.hub.playing();
+    Ok(json!({
+        "friends": friends.iter().map(|f| {
+            let friend = f.status == "friend";
+            json!({
+                "id": f.id,
+                "name": f.name,
+                "status": f.status,
+                // Only friends see what you're up to.
+                "online": friend && app.presence.online(f.id),
+                "game": playing.get(&f.id).filter(|_| friend),
+            })
+        }).collect::<Vec<_>>(),
+        "played": played.iter().map(|(game, name)| json!({"game": game, "name": name})).collect::<Vec<_>>(),
+        // An invite rings for as long as your friend is there waiting.
+        "invites": invites.iter().filter(|i| app.hub.is_here(&i.game, i.from)).map(|i| json!({
+            "game": i.game,
+            "name": i.name,
+            "clock": i.clock.map(|(b, inc)| json!({"base": b, "inc": inc})),
+            "you": i.you,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Two players' friendship changed: show it in their lists and any game
+/// they have open.
+fn friends_changed(app: &App, me: i64, them: i64) {
+    app.hub.player_changed(me);
+    app.hub.player_changed(them);
+    app.presence.bump();
+}
+
 fn player_json(p: &Player) -> Value {
     json!({"id": p.id, "name": p.name, "email": p.email, "claimed": p.claimed()})
 }
@@ -89,6 +131,32 @@ struct CreateIn {
 struct CallIn {
     /// The game.
     id: String,
+}
+
+#[derive(Deserialize)]
+struct FriendIn {
+    /// The other player.
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct CodeIn {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct InviteIn {
+    /// The friend.
+    id: i64,
+    clock: String,
+    color: String,
+}
+
+#[derive(Deserialize)]
+struct AnswerIn {
+    /// The game.
+    id: String,
+    accept: bool,
 }
 
 /// A game against the computer played offline, uploaded on return.
@@ -162,6 +230,20 @@ struct Credentials {
     password: String,
 }
 
+/// Yes or not now to a friend's invite. Not now ends the waiting game, and
+/// tells them so.
+fn answer(app: &App, me: i64, game: &str, accept: bool) -> Result<()> {
+    let from = friends::invites(&app.db.read(), me)?.into_iter().find(|i| i.game == game).map(|i| i.from);
+    let gone = || oops("That invite has gone.");
+    let from = from.ok_or_else(gone)?;
+    let room = app.hub.room(game)?.ok_or_else(gone)?;
+    if accept {
+        return app.hub.act(&room, me, Action::Join);
+    }
+    friends::decline(&app.db.write(), game)?;
+    app.hub.act(&room, from, Action::Abort)
+}
+
 fn parse<T: serde::de::DeserializeOwned>(body: &Value) -> Result<T> {
     serde_json::from_value(body.clone()).map_err(|e| oops(format!("bad request: {e}")))
 }
@@ -216,6 +298,83 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             let call = game.call().filter(|_| game.side_of(me).is_some()).ok_or_else(|| oops("Only the two players can call each other."))?;
             Ok(json!({"ticket": piper.ticket(call, me, &ctx.player.name)}))
         }
+        // Your friend link's secret.
+        "friendCode" => {
+            let code = friends::code(&app.db.write(), me)?;
+            Ok(json!({"code": code}))
+        }
+        // Whose friend link this is, before you take it up.
+        "friendLink" => {
+            let b: CodeIn = parse(body)?;
+            let conn = app.db.read();
+            let (them, name) = friends::by_code(&conn, &b.code)?.ok_or_else(|| oops("That friend link doesn't work. Ask for a new one."))?;
+            let status = if them == me { "you" } else { friends::between(&conn, me, them)? };
+            Ok(json!({"name": name, "status": status}))
+        }
+        "addByLink" => {
+            let b: CodeIn = parse(body)?;
+            let them = friends::add_by_code(&app.db.write(), me, &b.code)?;
+            friends_changed(app, me, them);
+            Ok(json!({}))
+        }
+        // Ask the person you played in this game.
+        "addFriend" => {
+            let b: CallIn = parse(body)?;
+            let game = Game::load(&app.db.read(), &b.id)?.ok_or_else(|| oops("There's no such game."))?;
+            let them = game.side_of(me).and_then(|s| game.player(s.other())).filter(|_| game.bot.is_none());
+            let them = them.ok_or_else(|| oops("You can only add people you've played."))?;
+            friends::ask(&app.db.write(), me, them)?;
+            friends_changed(app, me, them);
+            Ok(json!({}))
+        }
+        "acceptFriend" => {
+            let b: FriendIn = parse(body)?;
+            friends::accept(&app.db.write(), me, b.id)?;
+            friends_changed(app, me, b.id);
+            Ok(json!({}))
+        }
+        "removeFriend" => {
+            let b: FriendIn = parse(body)?;
+            friends::remove(&app.db.write(), me, b.id)?;
+            friends_changed(app, me, b.id);
+            Ok(json!({}))
+        }
+        // Start a game with a friend who's online: it pops up on their page.
+        "invite" => {
+            let b: InviteIn = parse(body)?;
+            let tc = TimeControl::parse(&b.clock)?;
+            let conn = app.db.read();
+            if friends::between(&conn, me, b.id)? != "friend" {
+                return Err(oops("You can only invite friends."));
+            }
+            let theirs = friends::invites(&conn, me)?.into_iter().find(|i| i.from == b.id && app.hub.is_here(&i.game, i.from));
+            let mine: Vec<String> = friends::invites(&conn, b.id)?.into_iter().filter(|i| i.from == me).map(|i| i.game).collect();
+            drop(conn);
+            // They're already waiting for you: that's a yes from both.
+            if let Some(i) = theirs {
+                answer(app, me, &i.game, true)?;
+                return Ok(json!({"id": i.game}));
+            }
+            if !app.presence.online(b.id) {
+                return Err(oops("They're not online right now."));
+            }
+            // One invite at a time: a new one replaces the last.
+            for id in mine {
+                if let Some(room) = app.hub.room(&id)? {
+                    let _ = app.hub.act(&room, me, Action::Abort);
+                }
+            }
+            let g = Game::new(me, game::pick_side(&b.color), tc);
+            let id = g.id.clone();
+            app.hub.create(g)?;
+            friends::invite(&app.db.write(), &id, b.id)?;
+            Ok(json!({"id": id}))
+        }
+        "answerInvite" => {
+            let b: AnswerIn = parse(body)?;
+            answer(app, me, &b.id, b.accept)?;
+            Ok(json!({"id": b.id}))
+        }
         "claim" => {
             let b: Credentials = parse(body)?;
             let p = players::claim(&app.db.write(), me, &b.email, &b.password)?;
@@ -231,6 +390,7 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             ctx.set_cookies.clear();
             ctx.set_session(app, &token);
             ctx.player = p;
+            app.presence.bump();
             Ok(json!({"player": player_json(&ctx.player)}))
         }
         "signOut" => {

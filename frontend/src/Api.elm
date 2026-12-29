@@ -2,8 +2,12 @@ module Api exposing
     ( Call
     , ChatMessage
     , Clock
+    , Friend
     , Game
     , Hint
+    , Invite
+    , Live
+    , Played
     , Ranks
     , Me
     , Note
@@ -12,8 +16,17 @@ module Api exposing
     , ServerMsg(..)
     , Status(..)
     , Summary
+    , acceptFriend
+    , addByLink
+    , addFriend
+    , answerInvite
     , claim
     , createGame
+    , friendCode
+    , friendLink
+    , invite
+    , liveDecoder
+    , removeFriend
     , errorText
     , isOffline
     , gameDecoder
@@ -134,6 +147,51 @@ type alias Game =
     , ranks : Maybe Ranks
     , notes : List Note
     , call : Maybe Call
+
+    -- How you stand with the person you're playing: `Friend.status` or "none".
+    , friend : Maybe String
+
+    -- Your waiting game: the friend it's for, and whether they said not now.
+    , invited : Maybe ( String, Bool )
+    }
+
+
+{-| What every open page is kept up to date with, over the live socket.
+-}
+type alias Live =
+    { friends : List Friend
+    , played : List Played
+    , invites : List Invite
+    }
+
+
+{-| `status` is "friend", "incoming" (they asked you) or "outgoing". `game`
+is the one they're playing right now.
+-}
+type alias Friend =
+    { id : Int
+    , name : String
+    , status : String
+    , online : Bool
+    , game : Maybe String
+    }
+
+
+{-| Someone you've played who isn't a friend yet, and the game.
+-}
+type alias Played =
+    { game : String
+    , name : String
+    }
+
+
+{-| A friend waiting for you to play. `you` is the side left for you.
+-}
+type alias Invite =
+    { game : String
+    , name : String
+    , clock : Maybe ( Int, Int )
+    , you : String
     }
 
 
@@ -219,6 +277,38 @@ playerDecoder =
         |> field "claimed" D.bool
 
 
+tcDecoder : Decoder ( Int, Int )
+tcDecoder =
+    D.map2 Tuple.pair (D.field "base" D.int) (D.field "inc" D.int)
+
+
+liveDecoder : Decoder Live
+liveDecoder =
+    D.map3 Live
+        (D.field "friends"
+            (D.list
+                (D.map5 Friend
+                    (D.field "id" D.int)
+                    (D.field "name" D.string)
+                    (D.field "status" D.string)
+                    (D.field "online" D.bool)
+                    (D.field "game" (D.nullable D.string))
+                )
+            )
+        )
+        (D.field "played" (D.list (D.map2 Played (D.field "game" D.string) (D.field "name" D.string))))
+        (D.field "invites"
+            (D.list
+                (D.map4 Invite
+                    (D.field "game" D.string)
+                    (D.field "name" D.string)
+                    (D.field "clock" (D.nullable tcDecoder))
+                    (D.field "you" D.string)
+                )
+            )
+        )
+
+
 summaryDecoder : Decoder Summary
 summaryDecoder =
     D.succeed Summary
@@ -226,7 +316,7 @@ summaryDecoder =
         |> field "status" statusDecoder
         |> maybe "result" D.string
         |> maybe "reason" D.string
-        |> maybe "clock" (D.map2 Tuple.pair (D.field "base" D.int) (D.field "inc" D.int))
+        |> maybe "clock" tcDecoder
         |> field "plies" D.int
         |> field "board" D.string
         |> field "turn" D.string
@@ -289,6 +379,8 @@ gameDecoder =
         |> maybe "ranks" ranksDecoder
         |> andMap (D.oneOf [ D.field "notes" (D.list noteDecoder), D.succeed [] ])
         |> maybe "call" (D.map3 Call (D.field "id" D.string) (D.field "you" D.bool) (D.field "them" D.bool))
+        |> maybe "friend" D.string
+        |> maybe "invited" (D.map2 Tuple.pair (D.field "name" D.string) (D.field "declined" D.bool))
 
 
 sanUci : Decoder ( String, String )
@@ -459,3 +551,60 @@ signIn email password =
 signOut : (Result String Player -> msg) -> Cmd msg
 signOut =
     rpc "signOut" (E.object []) playerField
+
+
+
+-- FRIENDS
+
+
+done : Decoder ()
+done =
+    D.succeed ()
+
+
+{-| The secret in your friend link.
+-}
+friendCode : (Result String String -> msg) -> Cmd msg
+friendCode =
+    rpc "friendCode" (E.object []) (D.field "code" D.string)
+
+
+{-| Whose friend link it is, and how you stand with them ("you" if it's yours).
+-}
+friendLink : String -> (Result String ( String, String ) -> msg) -> Cmd msg
+friendLink code =
+    rpc "friendLink" (E.object [ ( "code", E.string code ) ]) (D.map2 Tuple.pair (D.field "name" D.string) (D.field "status" D.string))
+
+
+addByLink : String -> (Result String () -> msg) -> Cmd msg
+addByLink code =
+    rpc "addByLink" (E.object [ ( "code", E.string code ) ]) done
+
+
+{-| Ask the person you played in this game.
+-}
+addFriend : String -> (Result String () -> msg) -> Cmd msg
+addFriend game =
+    rpc "addFriend" (E.object [ ( "id", E.string game ) ]) done
+
+
+acceptFriend : Int -> (Result String () -> msg) -> Cmd msg
+acceptFriend id =
+    rpc "acceptFriend" (E.object [ ( "id", E.int id ) ]) done
+
+
+removeFriend : Int -> (Result String () -> msg) -> Cmd msg
+removeFriend id =
+    rpc "removeFriend" (E.object [ ( "id", E.int id ) ]) done
+
+
+{-| Start a game with a friend. Returns the game to wait in.
+-}
+invite : { id : Int, clock : String, color : String } -> (Result String String -> msg) -> Cmd msg
+invite { id, clock, color } =
+    rpc "invite" (E.object [ ( "id", E.int id ), ( "clock", E.string clock ), ( "color", E.string color ) ]) (D.field "id" D.string)
+
+
+answerInvite : String -> Bool -> (Result String String -> msg) -> Cmd msg
+answerInvite game accept =
+    rpc "answerInvite" (E.object [ ( "id", E.string game ), ( "accept", E.bool accept ) ]) (D.field "id" D.string)

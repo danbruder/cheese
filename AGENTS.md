@@ -6,7 +6,7 @@ required. See README.md. Rust server + Elm app, built like `up`.
 ## Code map
 
 Backend (`src/`):
-- `main.rs`: routes (`/rpc/{method}`, `/ws/{id}`, `/g/{id}`, assets), the
+- `main.rs`: routes (`/rpc/{method}`, `/ws/{id}`, `/live`, `/g/{id}`, `/f/{code}`, assets), the
   socket loop, embedded/dev static files.
 - `api.rs`: RPC methods (`dispatch`) and the identity cookie (`Ctx`).
 - `players.rs`: guests, sessions, claim (email + password), sign in (merges
@@ -15,6 +15,13 @@ Backend (`src/`):
   rematch, the per-viewer JSON (`view`). No I/O (it also builds to wasm).
 - `chess.rs`: the rules (cozy-chess), SAN, endings, board encoding.
 - `hub.rs`: live rooms, presence, applying actions, flag timers.
+- `friends.rs`: friends and invites. Names aren't unique, so you add people
+  by friend link (`/f/{code}`, friends at once) or by asking someone you've
+  played. An invite is a waiting game with `invited_id`; it shows on the
+  friend's pages while whoever sent it has that game open.
+- `presence.rs`: who has a page open (`/live` socket, one per page), and the
+  pulse that makes every live socket send a fresh `api::live_view`. Bump it
+  when anything in that view changes.
 - `chat.rs`: in-game chat between the two players (spectators read).
 - `piper.rs`: signs tickets for the video call between a game's players.
   Piper (github.com/danbruder/piper, its `docs/embedding.md`) does the rest.

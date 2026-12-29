@@ -85,6 +85,14 @@ port callOpen : String -> Cmd msg
 port callChanged : (D.Value -> msg) -> Sub msg
 
 
+{-| Who this page is, for the live socket (friends, who's online, invites).
+-}
+port liveAs : Int -> Cmd msg
+
+
+port liveMessage : (D.Value -> msg) -> Sub msg
+
+
 main : Program Flags Model Msg
 main =
     Browser.application
@@ -109,6 +117,7 @@ type Route
     = Home
     | Play String
     | Account
+    | FriendLink String
     | NotFound
 
 
@@ -119,6 +128,7 @@ route url =
             [ P.map Home P.top
             , P.map Play (P.s "g" </> P.string)
             , P.map Account (P.s "account")
+            , P.map FriendLink (P.s "f" </> P.string)
             ]
         )
         url
@@ -155,6 +165,18 @@ type alias Model =
 
     -- The toast that's your opponent calling, and their call: tap to join.
     , ringing : Maybe ( Int, String )
+
+    -- Friends, over the live socket, for this player.
+    , liveId : Maybe Int
+    , live : Maybe Api.Live
+    , friendCode : Maybe String
+    , linkCopied : Bool
+    , inviting : Maybe Int
+    , removing : Maybe Int
+
+    -- The friend link this page opened: whose it is and how you stand.
+    , friendLink : Maybe (Result String ( String, String ))
+    , adding : Bool
     }
 
 
@@ -279,6 +301,14 @@ init flags url key =
             , toast = Nothing
             , toastSeq = 0
             , ringing = Nothing
+            , liveId = Nothing
+            , live = Nothing
+            , friendCode = Nothing
+            , linkCopied = False
+            , inviting = Nothing
+            , removing = Nothing
+            , friendLink = Nothing
+            , adding = False
             }
 
         ( m, cmd ) =
@@ -317,9 +347,15 @@ enter r model =
                 )
 
         _ ->
-            ( { model | route = r, play = Nothing, account = emptyAccount }
+            ( { model | route = r, play = Nothing, account = emptyAccount, friendLink = Nothing, adding = False, removing = Nothing }
             , Cmd.batch
-                [ if closing then
+                [ case r of
+                    FriendLink code ->
+                        Api.friendLink code GotFriendLink
+
+                    _ ->
+                        Cmd.none
+                , if closing then
                     wsClose ()
 
                   else
@@ -398,6 +434,23 @@ type Msg
     | CallChanged D.Value
     | ChatInput String
     | SendChat
+    | LiveMessage D.Value
+    | GotFriendCode (Result String String)
+    | CopyFriendLink
+    | UncopyFriendLink
+    | ShareFriendLink
+    | GotFriendLink (Result String ( String, String ))
+    | AddByLink String
+    | AddedByLink (Result String ())
+    | AddFriend String
+    | AcceptFriend Int
+    | RemoveFriend Int
+    | KeepFriend
+    | FriendDone (Result String ())
+    | InviteFriend Int
+    | InviteMade (Result String String)
+    | AnswerInvite String Bool
+    | InviteAnswered Bool (Result String String)
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -428,7 +481,7 @@ update msg model =
                                     p
                             )
             in
-            ( { model | me = Just me, loadError = Nothing, play = play }, Cmd.none )
+            goLive me.player.id { model | me = Just me, loadError = Nothing, play = play }
 
         GotMe (Err e) ->
             ( { model | loadError = Just e }, Cmd.none )
@@ -863,6 +916,91 @@ update msg model =
                 Nothing ->
                     ( model, Cmd.none )
 
+        LiveMessage v ->
+            case D.decodeValue Api.liveDecoder v of
+                Ok live ->
+                    gotLive live model
+
+                Err _ ->
+                    ( model, checkVersion () )
+
+        GotFriendCode r ->
+            ( { model | friendCode = Result.toMaybe r }, Cmd.none )
+
+        CopyFriendLink ->
+            ( { model | linkCopied = True }
+            , Cmd.batch [ copyText (friendUrl model), Task.perform (\_ -> UncopyFriendLink) (Process.sleep 1800) ]
+            )
+
+        UncopyFriendLink ->
+            ( { model | linkCopied = False }, Cmd.none )
+
+        ShareFriendLink ->
+            ( model, shareLink { title = "Be my friend on Cheese", url = friendUrl model } )
+
+        GotFriendLink r ->
+            ( { model | friendLink = Just r }, Cmd.none )
+
+        AddByLink code ->
+            ( { model | adding = True }, Api.addByLink code AddedByLink )
+
+        AddedByLink (Ok _) ->
+            ( { model | adding = False }, Nav.pushUrl model.key "/" )
+
+        AddedByLink (Err e) ->
+            toast e { model | adding = False }
+
+        AddFriend game ->
+            ( model, Api.addFriend game FriendDone )
+
+        AcceptFriend id ->
+            ( model, Api.acceptFriend id FriendDone )
+
+        RemoveFriend id ->
+            let
+                friends =
+                    model.live |> Maybe.map (.friends >> List.filter (\f -> f.id == id && f.status == "friend")) |> Maybe.withDefault []
+            in
+            -- Ask before losing a friend, not before turning down a request.
+            if List.isEmpty friends || model.removing == Just id then
+                ( { model | removing = Nothing }, Api.removeFriend id FriendDone )
+
+            else
+                ( { model | removing = Just id }, Cmd.none )
+
+        KeepFriend ->
+            ( { model | removing = Nothing }, Cmd.none )
+
+        FriendDone (Ok _) ->
+            -- The live socket brings the new list.
+            ( model, Cmd.none )
+
+        FriendDone (Err e) ->
+            toast e model
+
+        InviteFriend id ->
+            ( { model | inviting = Just id }, Api.invite { id = id, clock = model.clock, color = model.color } InviteMade )
+
+        InviteMade (Ok game) ->
+            ( { model | inviting = Nothing }, Nav.pushUrl model.key ("/g/" ++ game) )
+
+        InviteMade (Err e) ->
+            toast e { model | inviting = Nothing }
+
+        AnswerInvite game accept ->
+            ( { model | live = model.live |> Maybe.map (\l -> { l | invites = List.filter (\i -> i.game /= game) l.invites }) }
+            , Api.answerInvite game accept (InviteAnswered accept)
+            )
+
+        InviteAnswered True (Ok game) ->
+            ( model, Nav.pushUrl model.key ("/g/" ++ game) )
+
+        InviteAnswered False (Ok _) ->
+            ( model, Cmd.none )
+
+        InviteAnswered _ (Err e) ->
+            toast e model
+
         DismissToast n ->
             if Maybe.map Tuple.first model.toast == Just n then
                 ( { model | toast = Nothing }, Cmd.none )
@@ -911,6 +1049,79 @@ ring text call model =
     ( { model | toast = Just ( n, text ), toastSeq = n, ringing = Just ( n, call ) }
     , Cmd.batch [ sound "call", Task.perform (\_ -> DismissToast n) (Process.sleep 12000) ]
     )
+
+
+{-| Opens the live socket for this player, afresh if it's someone new here
+(signed in or out).
+-}
+goLive : Int -> Model -> ( Model, Cmd Msg )
+goLive id model =
+    if model.liveId == Just id then
+        ( model, Cmd.none )
+
+    else
+        ( { model | liveId = Just id, live = Nothing, friendCode = Nothing }
+        , Cmd.batch [ liveAs id, Api.friendCode GotFriendCode ]
+        )
+
+
+{-| Friends news: ring for a new invite, and say who's asked or accepted.
+-}
+gotLive : Api.Live -> Model -> ( Model, Cmd Msg )
+gotLive live model =
+    let
+        next =
+            { model | live = Just live }
+
+        rings =
+            model.live |> Maybe.map (.invites >> List.map .game) |> Maybe.withDefault []
+
+        ringing =
+            if List.any (\i -> not (List.member i.game rings) && model.route /= Play i.game) live.invites then
+                sound "call"
+
+            else
+                Cmd.none
+
+        news before f =
+            case ( f.status, before |> List.filter (\b -> b.id == f.id) |> List.head |> Maybe.map .status ) of
+                ( "friend", Just "friend" ) ->
+                    Nothing
+
+                ( "friend", _ ) ->
+                    Just ("You and " ++ f.name ++ " are friends now")
+
+                ( "incoming", Nothing ) ->
+                    Just (f.name ++ " wants to be friends")
+
+                _ ->
+                    Nothing
+
+        ( told, tell ) =
+            case model.live |> Maybe.andThen (\old -> List.head (List.filterMap (news old.friends) live.friends)) of
+                Just t ->
+                    toast t next
+
+                Nothing ->
+                    ( next, Cmd.none )
+    in
+    ( told, Cmd.batch [ ringing, tell ] )
+
+
+friendUrl : Model -> String
+friendUrl model =
+    model.origin ++ "/f/" ++ Maybe.withDefault "" model.friendCode
+
+
+{-| Friends inviting you to a game you don't already have open.
+-}
+openInvites : Model -> List Api.Invite
+openInvites model =
+    if offline model then
+        []
+
+    else
+        model.live |> Maybe.map .invites |> Maybe.withDefault [] |> List.filter (\i -> model.route /= Play i.game)
 
 
 gameUrl : Model -> String
@@ -1420,6 +1631,7 @@ subscriptions model =
         , localGames GotLocalGames
         , netStatus NetStatus
         , callChanged CallChanged
+        , liveMessage LiveMessage
         , if ticking then
             Time.every 100 Tick
 
@@ -1457,11 +1669,14 @@ keyIfNotTyping =
 view : Model -> Browser.Document Msg
 view model =
     { title =
-        case model.route of
-            Play _ ->
+        case ( openInvites model, model.route ) of
+            ( i :: _, _ ) ->
+                "● " ++ i.name ++ " wants to play · Cheese"
+
+            ( _, Play _ ) ->
                 gameTitle model
 
-            Account ->
+            ( _, Account ) ->
                 "Your account · Cheese"
 
             _ ->
@@ -1485,9 +1700,13 @@ view model =
                     Account ->
                         viewAccount model
 
+                    FriendLink code ->
+                        viewFriendLink model code
+
                     NotFound ->
                         viewNotFound
                 ]
+            , viewInvite model
             , viewToast model
             ]
         ]
@@ -1525,7 +1744,17 @@ topbar : Model -> Html Msg
 topbar model =
     header [ class "topbar" ]
         [ logo
-        , case model.me |> Maybe.andThen (\me -> if offline model then Nothing else Just me) of
+        , case
+            model.me
+                |> Maybe.andThen
+                    (\me ->
+                        if offline model then
+                            Nothing
+
+                        else
+                            Just me
+                    )
+          of
             Just me ->
                 div [ class "topbar-right" ]
                     [ if me.player.claimed then
@@ -1571,7 +1800,17 @@ viewToast : Model -> Html Msg
 viewToast model =
     case model.toast of
         Just ( n, t ) ->
-            case model.ringing |> Maybe.andThen (\( m, call ) -> if m == n then Just call else Nothing) of
+            case
+                model.ringing
+                    |> Maybe.andThen
+                        (\( m, call ) ->
+                            if m == n then
+                                Just call
+
+                            else
+                                Nothing
+                        )
+            of
                 Just call ->
                     button [ class "toast toast-call", E.onClick (StartCall call) ] [ text t, span [ class "toast-join" ] [ text "Join" ] ]
 
@@ -1647,11 +1886,251 @@ viewHome model =
                     , h1 [] [ text "Play chess", br [] [], em [] [ text "with a friend." ] ]
                     , p [ class "lede" ] [ text "Start a game, send your friend the link, and play chess right in the browser. No sign up, no downloads. Your games are kept for you." ]
                     , viewNameRow model
+                    , viewOnline model
                     ]
             , viewNewGame model
             ]
+        , viewFriends model
         , viewGames model
         ]
+
+
+{-| Friends who are here now, one tap from a game.
+-}
+viewOnline : Model -> Html Msg
+viewOnline model =
+    case model.live |> Maybe.map (.friends >> List.filter .online) |> Maybe.withDefault [] of
+        [] ->
+            text ""
+
+        here ->
+            div [ class "online-now" ]
+                [ span [ class "tc-group-name" ] [ text "Online now" ]
+                , div [ class "online-row" ]
+                    (List.take 6 here
+                        |> List.map
+                            (\f ->
+                                button [ class "online-friend pop", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing), A.title ("Play " ++ f.name) ]
+                                    [ friendAvatar f
+                                    , span [ class "online-name" ] [ text f.name ]
+                                    , span [ class "online-play" ] [ text "Play" ]
+                                    ]
+                            )
+                    )
+                ]
+
+
+friendAvatar : Api.Friend -> Html msg
+friendAvatar f =
+    span [ class "avatar-wrap" ]
+        [ avatar f.name
+        , if f.status == "friend" then
+            span [ classList [ ( "presence", True ), ( "on", f.online ) ] ] []
+
+          else
+            text ""
+        ]
+
+
+viewFriends : Model -> Html Msg
+viewFriends model =
+    case ( offline model, model.live ) of
+        ( False, Just live ) ->
+            let
+                rank f =
+                    case ( f.status, f.online ) of
+                        ( "incoming", _ ) ->
+                            0
+
+                        ( "friend", True ) ->
+                            1
+
+                        ( "friend", False ) ->
+                            2
+
+                        _ ->
+                            3
+
+                online =
+                    List.length (List.filter .online live.friends)
+            in
+            section [ class "games friends rise rise-3" ]
+                [ div [ class "games-head" ]
+                    [ h2 [] [ text "Friends" ]
+                    , if List.isEmpty live.friends then
+                        text ""
+
+                      else
+                        span [ class "muted" ] [ text (String.fromInt online ++ " online") ]
+                    ]
+                , if List.isEmpty live.friends then
+                    text ""
+
+                  else
+                    Keyed.node "div" [ class "friend-list" ] (List.sortBy rank live.friends |> List.map (\f -> ( String.fromInt f.id, viewFriend model f )))
+                , viewAddFriends model live
+                ]
+
+        _ ->
+            text ""
+
+
+viewFriend : Model -> Api.Friend -> Html Msg
+viewFriend model f =
+    let
+        ( line, actions ) =
+            case ( f.status, model.removing == Just f.id ) of
+                ( "incoming", _ ) ->
+                    ( text "Wants to be friends"
+                    , [ button [ class "btn btn-small btn-ghost", E.onClick (RemoveFriend f.id) ] [ text "No" ]
+                      , button [ class "btn btn-small btn-primary", E.onClick (AcceptFriend f.id) ] [ text "Accept" ]
+                      ]
+                    )
+
+                ( "outgoing", _ ) ->
+                    ( text "Asked to be friends"
+                    , [ button [ class "btn btn-small btn-ghost", E.onClick (RemoveFriend f.id) ] [ text "Cancel" ] ]
+                    )
+
+                ( _, True ) ->
+                    ( text "Remove from your friends?"
+                    , [ button [ class "btn btn-small btn-ghost", E.onClick KeepFriend ] [ text "Keep" ]
+                      , button [ class "btn btn-small btn-danger", E.onClick (RemoveFriend f.id) ] [ text "Remove" ]
+                      ]
+                    )
+
+                _ ->
+                    ( case ( f.online, f.game ) of
+                        ( True, Just id ) ->
+                            span [] [ text "In a game · ", a [ class "friend-watch", A.href ("/g/" ++ id) ] [ text "Watch" ] ]
+
+                        ( True, Nothing ) ->
+                            text "Online"
+
+                        _ ->
+                            text "Offline"
+                    , [ if f.online then
+                            button [ class "btn btn-small btn-primary", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing) ]
+                                [ text
+                                    (if model.inviting == Just f.id then
+                                        "Inviting…"
+
+                                     else
+                                        "Play"
+                                    )
+                                ]
+
+                        else
+                            text ""
+                      , button [ class "friend-remove", E.onClick (RemoveFriend f.id), A.attribute "aria-label" ("Remove " ++ f.name) ] [ text "×" ]
+                      ]
+                    )
+    in
+    div [ classList [ ( "friend", True ), ( "away", f.status == "friend" && not f.online ) ] ]
+        [ friendAvatar f
+        , div [ class "friend-text" ]
+            [ strong [] [ text f.name ]
+            , span [ class "muted small" ] [ line ]
+            ]
+        , div [ class "friend-actions" ] actions
+        ]
+
+
+viewAddFriends : Model -> Api.Live -> Html Msg
+viewAddFriends model live =
+    div [ class "friend-add" ]
+        [ p [ class "muted" ]
+            [ text
+                (if List.isEmpty live.friends then
+                    "Send a friend your link to add each other. When you're both here, start a game with one tap."
+
+                 else
+                    "Games start with the clock and side picked above. To add someone, send them your friend link."
+                )
+            ]
+        , div [ class "friend-add-row" ]
+            [ button [ class "btn btn-ghost", E.onClick CopyFriendLink, A.disabled (model.friendCode == Nothing) ]
+                [ text
+                    (if model.linkCopied then
+                        "Copied ✓"
+
+                     else
+                        "Copy friend link"
+                    )
+                ]
+            , button [ class "btn btn-ghost", E.onClick ShareFriendLink, A.disabled (model.friendCode == Nothing) ] [ text "Share…" ]
+            ]
+        , if List.isEmpty live.played then
+            text ""
+
+          else
+            div [ class "friend-played" ]
+                (span [ class "muted small" ] [ text "People you've played" ]
+                    :: List.map (\p -> button [ class "tc", E.onClick (AddFriend p.game), A.title ("Ask " ++ p.name ++ " to be friends") ] [ text ("+ " ++ p.name) ]) live.played
+                )
+        ]
+
+
+{-| Someone's friend link (`/f/{code}`).
+-}
+viewFriendLink : Model -> String -> Html Msg
+viewFriendLink model code =
+    let
+        home =
+            a [ class "btn btn-primary btn-big", A.href "/" ] [ text "Go to your friends" ]
+    in
+    case model.friendLink of
+        Nothing ->
+            text ""
+
+        Just (Err e) ->
+            section [ class "empty-page rise" ] [ h1 [] [ text "Hmm" ], p [] [ text e ], a_ "/" "Go home" ]
+
+        Just (Ok ( name, "you" )) ->
+            section [ class "card friend-card rise" ]
+                [ avatar name
+                , h1 [] [ text "This is your friend link" ]
+                , p [ class "muted" ] [ text "Send it to someone you'd like to play. When they open it, you'll be friends." ]
+                , button [ class "btn btn-primary btn-big", E.onClick ShareFriendLink, A.disabled (model.friendCode == Nothing) ] [ text "Share…" ]
+                ]
+
+        Just (Ok ( name, "friend" )) ->
+            section [ class "card friend-card rise" ]
+                [ avatar name, h1 [] [ text ("You and " ++ name ++ " are friends") ], home ]
+
+        Just (Ok ( name, _ )) ->
+            section [ class "card friend-card rise" ]
+                [ avatar name
+                , h1 [] [ text ("Be friends with " ++ name ++ "?") ]
+                , p [ class "muted" ] [ text "You'll see when each other is online, and can start a game with one tap." ]
+                , viewNameRow model
+                , button [ class "btn btn-primary btn-big", E.onClick (AddByLink code), A.disabled (model.adding || model.me == Nothing) ] [ text ("Add " ++ name) ]
+                ]
+
+
+{-| A friend is waiting for you to play.
+-}
+viewInvite : Model -> Html Msg
+viewInvite model =
+    case openInvites model of
+        i :: _ ->
+            div [ class "invite-wrap" ]
+                [ div [ class "invite-pop", A.attribute "role" "alertdialog", A.attribute "aria-label" (i.name ++ " wants to play") ]
+                    [ avatar i.name
+                    , div [ class "friend-text" ]
+                        [ strong [] [ text (i.name ++ " wants to play") ]
+                        , span [ class "muted small" ]
+                            [ text ((i.clock |> Maybe.map (\( b, inc ) -> tcLabel b inc) |> Maybe.withDefault "No clock") ++ " · you play " ++ capitalize i.you) ]
+                        ]
+                    , div [ class "friend-actions" ]
+                        [ button [ class "btn btn-small btn-ghost", E.onClick (AnswerInvite i.game False) ] [ text "Not now" ]
+                        , button [ class "btn btn-small btn-primary", E.onClick (AnswerInvite i.game True) ] [ text "Play" ]
+                        ]
+                    ]
+                ]
+
+        [] ->
+            text ""
 
 
 viewNameRow : Model -> Html Msg
@@ -1766,23 +2245,23 @@ viewNewGame model =
 
               else
                 div [ class "tc-row" ]
-                (clockOptions
-                    |> List.map
-                        (\c ->
-                            button
-                                [ classList [ ( "tc", True ), ( "on", model.clock == c ) ]
-                                , E.onClick (PickClock c)
-                                , A.attribute "aria-pressed"
-                                    (if model.clock == c then
-                                        "true"
+                    (clockOptions
+                        |> List.map
+                            (\c ->
+                                button
+                                    [ classList [ ( "tc", True ), ( "on", model.clock == c ) ]
+                                    , E.onClick (PickClock c)
+                                    , A.attribute "aria-pressed"
+                                        (if model.clock == c then
+                                            "true"
 
-                                     else
-                                        "false"
-                                    )
-                                ]
-                                [ text (clockLabel c) ]
-                        )
-                )
+                                         else
+                                            "false"
+                                        )
+                                    ]
+                                    [ text (clockLabel c) ]
+                            )
+                    )
             , span [ class "tc-group-name" ] [ text "Play as" ]
             , div [ class "color-row" ]
                 ([ ( "white", "White", "wK" ), ( "random", "Random", "" ), ( "black", "Black", "bK" ) ]
@@ -2771,7 +3250,19 @@ viewOverlay : Model -> PlayState -> Game -> Html Msg
 viewOverlay model ps g =
     case g.status of
         Waiting ->
-            if g.you /= Nothing then
+            if g.you /= Nothing && g.invited /= Nothing then
+                let
+                    friend =
+                        g.invited |> Maybe.map Tuple.first |> Maybe.withDefault "your friend"
+                in
+                overlayCard "invite"
+                    [ h2 [] [ text ("Waiting for " ++ friend) ]
+                    , p [ class "muted" ] [ text "Your invite is on their screen. The game starts when they say yes. Stay here: it goes away if you leave." ]
+                    , div [ class "waiting-line" ] [ span [ class "dots" ] [ span [] [], span [] [], span [] [] ], text "Asking them now" ]
+                    , button [ class "btn btn-ghost", E.onClick (Send "abort") ] [ text "Cancel" ]
+                    ]
+
+            else if g.you /= Nothing then
                 overlayCard "invite"
                     [ h2 [] [ text "Invite a friend" ]
                     , p [ class "muted" ] [ text "Send them this link. The game starts as soon as they open it." ]
@@ -2915,7 +3406,12 @@ scoreText g =
 resultHeadline : Game -> ( String, String )
 resultHeadline g =
     if g.result == Just "*" then
-        ( "Game aborted", "neutral" )
+        case g.invited of
+            Just ( friend, True ) ->
+                ( friend ++ " can't play now", "neutral" )
+
+            _ ->
+                ( "Game aborted", "neutral" )
 
     else
         case ( winner g, g.you ) of
@@ -2969,7 +3465,11 @@ reasonText g =
             "time ran out, but there was no way to mate"
 
         Just "aborted" ->
-            "Nobody played a move, so it doesn't count."
+            if Maybe.map Tuple.second g.invited == Just True then
+                "They said not now. Try again later."
+
+            else
+                "Nobody played a move, so it doesn't count."
 
         Just r ->
             r
@@ -3035,6 +3535,18 @@ viewPanel model p g =
 
                   else
                     text ""
+                , case g.friend of
+                    Just "none" ->
+                        button [ class "chip chip-add", E.onClick (AddFriend g.id) ] [ text "+ Add friend" ]
+
+                    Just "incoming" ->
+                        button [ class "chip chip-add", E.onClick (AddFriend g.id) ] [ text "Accept friend" ]
+
+                    Just "outgoing" ->
+                        span [ class "chip" ] [ text "Asked to be friends" ]
+
+                    _ ->
+                        text ""
                 , if g.coach then
                     span [ class "chip chip-coach" ] [ text "Coached" ]
 
@@ -3368,72 +3880,72 @@ viewCoach ps g =
                     text ""
 
         hintBody =
-                case hint of
-                    Just h ->
-                        div [ class "coach-note coach-hint", A.attribute "aria-live" "polite" ]
-                            [ div [ class "coach-line" ] [ span [ class "verdict v-hint" ] [ text "💡" ], span [ class "coach-move" ] [ text "Hint" ] ]
-                            , p [ class "coach-text" ] [ text h.nudge ]
-                            , if ps.hintLevel >= 2 then
-                                p [ class "coach-text coach-reveal" ] [ text "Best move: ", strong [] [ text h.san ] ]
+            case hint of
+                Just h ->
+                    div [ class "coach-note coach-hint", A.attribute "aria-live" "polite" ]
+                        [ div [ class "coach-line" ] [ span [ class "verdict v-hint" ] [ text "💡" ], span [ class "coach-move" ] [ text "Hint" ] ]
+                        , p [ class "coach-text" ] [ text h.nudge ]
+                        , if ps.hintLevel >= 2 then
+                            p [ class "coach-text coach-reveal" ] [ text "Best move: ", strong [] [ text h.san ] ]
 
-                              else
-                                text ""
-                            ]
+                          else
+                            text ""
+                        ]
 
-                    Nothing ->
-                        div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Thinking about your position…" ]
+                Nothing ->
+                    div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Thinking about your position…" ]
 
         noteBody =
-                case ( note, lastMine ) of
-                    ( Just n, Just ply ) ->
-                        let
-                            ( mark, label ) =
-                                verdictInfo n.verdict
-                        in
-                        div [ class ("coach-note v-" ++ n.verdict), A.attribute "aria-live" "polite" ]
-                            [ div [ class "coach-line" ]
-                                [ span [ class ("verdict v-" ++ n.verdict) ] [ text mark ]
-                                , span [ class "coach-move" ] [ text (moveLabel g ply) ]
-                                , span [ class "coach-label" ] [ text label ]
+            case ( note, lastMine ) of
+                ( Just n, Just ply ) ->
+                    let
+                        ( mark, label ) =
+                            verdictInfo n.verdict
+                    in
+                    div [ class ("coach-note v-" ++ n.verdict), A.attribute "aria-live" "polite" ]
+                        [ div [ class "coach-line" ]
+                            [ span [ class ("verdict v-" ++ n.verdict) ] [ text mark ]
+                            , span [ class "coach-move" ] [ text (moveLabel g ply) ]
+                            , span [ class "coach-label" ] [ text label ]
+                            ]
+                        , p [ class "coach-text" ] [ text n.text ]
+                        , if n.best /= Nothing || n.reply /= Nothing then
+                            div [ class "coach-links" ]
+                                [ case n.reply of
+                                    Just ( san, uci ) ->
+                                        button [ class "coach-link link-reply", E.onClick (ShowArrow ply uci) ] [ text ("See " ++ san) ]
+
+                                    Nothing ->
+                                        text ""
+                                , case n.best of
+                                    Just ( san, uci ) ->
+                                        button [ class "coach-link link-best", E.onClick (ShowArrow (ply - 1) uci) ] [ text ("Show " ++ san) ]
+
+                                    Nothing ->
+                                        text ""
                                 ]
-                            , p [ class "coach-text" ] [ text n.text ]
-                            , if n.best /= Nothing || n.reply /= Nothing then
-                                div [ class "coach-links" ]
-                                    [ case n.reply of
-                                        Just ( san, uci ) ->
-                                            button [ class "coach-link link-reply", E.onClick (ShowArrow ply uci) ] [ text ("See " ++ san) ]
 
-                                        Nothing ->
-                                            text ""
-                                    , case n.best of
-                                        Just ( san, uci ) ->
-                                            button [ class "coach-link link-best", E.onClick (ShowArrow (ply - 1) uci) ] [ text ("Show " ++ san) ]
+                          else
+                            text ""
+                        ]
 
-                                        Nothing ->
-                                            text ""
-                                    ]
+                ( Nothing, Just _ ) ->
+                    if pending then
+                        div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Looking at your move…" ]
 
-                              else
-                                text ""
-                            ]
+                    else
+                        div [ class "coach-note coach-empty" ] [ text "No note on this move." ]
 
-                    ( Nothing, Just _ ) ->
-                        if pending then
-                            div [ class "coach-note coach-thinking" ] [ span [ class "spinner" ] [], text "Looking at your move…" ]
+                _ ->
+                    div [ class "coach-note coach-empty" ]
+                        [ text
+                            (if ps.coachHelp then
+                                "I'll show you the best move on your turn, and tell you how each move went."
 
-                        else
-                            div [ class "coach-note coach-empty" ] [ text "No note on this move." ]
-
-                    _ ->
-                        div [ class "coach-note coach-empty" ]
-                            [ text
-                                (if ps.coachHelp then
-                                    "I'll show you the best move on your turn, and tell you how each move went."
-
-                                 else
-                                    "I'll look at every move you make and tell you how it went. Stuck? Ask for a hint."
-                                )
-                            ]
+                             else
+                                "I'll look at every move you make and tell you how it went. Stuck? Ask for a hint."
+                            )
+                        ]
 
         body =
             if showingHint && ps.coachHelp then
@@ -3492,18 +4004,18 @@ viewCoach ps g =
 
               else
                 button
-                [ class "btn btn-ghost btn-small"
-                , E.onClick AskHint
-                , A.disabled (not yourTurn || (showingHint && ps.hintLevel >= 2))
-                ]
-                [ text
-                    (if showingHint && ps.hintLevel == 1 then
-                        "Show the move"
+                    [ class "btn btn-ghost btn-small"
+                    , E.onClick AskHint
+                    , A.disabled (not yourTurn || (showingHint && ps.hintLevel >= 2))
+                    ]
+                    [ text
+                        (if showingHint && ps.hintLevel == 1 then
+                            "Show the move"
 
-                     else
-                        "Hint"
-                    )
-                ]
+                         else
+                            "Hint"
+                        )
+                    ]
             , button [ class "btn btn-ghost btn-small", E.onClick TakeBack, A.disabled (not (canTakeBack g)) ] [ text "Take back" ]
             ]
         ]
@@ -3559,17 +4071,21 @@ viewActions p g =
                 text ""
 
         ( Waiting, Just _ ) ->
-            div [ class "actions" ]
-                [ button [ class "btn btn-primary", E.onClick Copy ]
-                    [ text
-                        (if p.copied then
-                            "Link copied ✓"
+            if g.invited /= Nothing then
+                text ""
 
-                         else
-                            "Copy invite link"
-                        )
+            else
+                div [ class "actions" ]
+                    [ button [ class "btn btn-primary", E.onClick Copy ]
+                        [ text
+                            (if p.copied then
+                                "Link copied ✓"
+
+                             else
+                                "Copy invite link"
+                            )
+                        ]
                     ]
-                ]
 
         _ ->
             text ""

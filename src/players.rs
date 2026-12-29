@@ -178,6 +178,7 @@ fn merge(conn: &Connection, guest: i64, into: i64) -> Result<()> {
         params![guest, into],
     )?;
     conn.execute("UPDATE games SET creator_id = ?2 WHERE creator_id = ?1", params![guest, into])?;
+    crate::friends::merge(conn, guest, into)?;
     conn.execute("UPDATE players SET merged_into = ?2 WHERE id = ?1", params![guest, into])?;
     conn.execute("DELETE FROM sessions WHERE player_id = ?1", [guest])?;
     Ok(())
