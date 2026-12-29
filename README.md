@@ -2,9 +2,9 @@
 
 Chess with friends. Make a game, send the link, play. No sign up: your
 first visit gives you a player and a ten-year cookie, so your name and games
-stick around. If you want them on another device, "Save your games" adds an
-email and password to that same player; signing in elsewhere moves that
-browser's guest games into the account.
+stick around. If you want them on another device, "Claim your name" puts a
+password on that same player and makes the name (one word) theirs alone;
+signing in elsewhere moves that browser's guest games into the account.
 
 Rust (axum, rusqlite) + an Elm single-page app, built like `up` and
 `tutor`: one binary that serves a JSON RPC API, a websocket per game, and

@@ -173,6 +173,8 @@ type alias Model =
     , linkCopied : Bool
     , inviting : Maybe Int
     , removing : Maybe Int
+    , search : String
+    , found : Maybe ( String, List ( Int, String ) )
 
     -- The friend link this page opened: whose it is and how you stand.
     , friendLink : Maybe (Result String ( String, String ))
@@ -182,7 +184,7 @@ type alias Model =
 
 type alias AccountForm =
     { mode : AccountMode
-    , email : String
+    , name : String
     , password : String
     , busy : Bool
     , error : Maybe String
@@ -264,7 +266,7 @@ newPlay id name =
 
 emptyAccount : AccountForm
 emptyAccount =
-    { mode = Claiming, email = "", password = "", busy = False, error = Nothing, done = Nothing }
+    { mode = Claiming, name = "", password = "", busy = False, error = Nothing, done = Nothing }
 
 
 init : Flags -> Url -> Nav.Key -> ( Model, Cmd Msg )
@@ -307,6 +309,8 @@ init flags url key =
             , linkCopied = False
             , inviting = Nothing
             , removing = Nothing
+            , search = ""
+            , found = Nothing
             , friendLink = Nothing
             , adding = False
             }
@@ -347,7 +351,7 @@ enter r model =
                 )
 
         _ ->
-            ( { model | route = r, play = Nothing, account = emptyAccount, friendLink = Nothing, adding = False, removing = Nothing }
+            ( { model | route = r, play = Nothing, account = { emptyAccount | name = name }, friendLink = Nothing, adding = False, removing = Nothing }
             , Cmd.batch
                 [ case r of
                     FriendLink code ->
@@ -423,7 +427,7 @@ type Msg
     | Join
     | JoinNameSaved (Result String Api.Player)
     | AccountMode AccountMode
-    | EmailInput String
+    | AccountName String
     | PasswordInput String
     | SubmitAccount
     | AccountDone (Result String Api.Player)
@@ -443,6 +447,10 @@ type Msg
     | AddByLink String
     | AddedByLink (Result String ())
     | AddFriend String
+    | SearchInput String
+    | SearchDue String
+    | Found String (Result String (List ( Int, String )))
+    | AskFriend String
     | AcceptFriend Int
     | RemoveFriend Int
     | KeepFriend
@@ -481,7 +489,22 @@ update msg model =
                                     p
                             )
             in
-            goLive me.player.id { model | me = Just me, loadError = Nothing, play = play }
+            let
+                a =
+                    model.account
+            in
+            goLive me.player.id
+                { model
+                    | me = Just me
+                    , loadError = Nothing
+                    , play = play
+                    , account =
+                        if model.me == Nothing && a.name == "" then
+                            { a | name = me.player.name }
+
+                        else
+                            a
+                }
 
         GotMe (Err e) ->
             ( { model | loadError = Just e }, Cmd.none )
@@ -490,7 +513,7 @@ update msg model =
             ( { model | editingName = True, nameDraft = myName model }, Cmd.none )
 
         NameInput s ->
-            ( { model | nameDraft = s }, Cmd.none )
+            ( { model | nameDraft = oneWord s }, Cmd.none )
 
         SaveName ->
             if String.trim model.nameDraft == myName model then
@@ -800,7 +823,7 @@ update msg model =
             ( mapPlay (\p -> { p | overlayClosed = True }) model, Cmd.none )
 
         JoinNameInput s ->
-            ( mapPlay (\p -> { p | joinName = s }) model, Cmd.none )
+            ( mapPlay (\p -> { p | joinName = oneWord s }) model, Cmd.none )
 
         Join ->
             case model.play of
@@ -825,14 +848,35 @@ update msg model =
                 a =
                     model.account
             in
-            ( { model | account = { a | mode = m, error = Nothing } }, Cmd.none )
+            ( { model
+                | account =
+                    { a
+                        | mode = m
+                        , error = Nothing
+                        , name =
+                            -- A guest's own name is the one to claim, not to sign in with.
+                            if m == a.mode then
+                                a.name
 
-        EmailInput s ->
+                            else if m == Claiming then
+                                myName model
+
+                            else if a.name == myName model then
+                                ""
+
+                            else
+                                a.name
+                    }
+              }
+            , Cmd.none
+            )
+
+        AccountName s ->
             let
                 a =
                     model.account
             in
-            ( { model | account = { a | email = s } }, Cmd.none )
+            ( { model | account = { a | name = oneWord s } }, Cmd.none )
 
         PasswordInput s ->
             let
@@ -854,7 +898,7 @@ update msg model =
                         SigningIn ->
                             Api.signIn
             in
-            ( { model | account = { a | busy = True, error = Nothing } }, call a.email a.password AccountDone )
+            ( { model | account = { a | busy = True, error = Nothing } }, call a.name a.password AccountDone )
 
         AccountDone (Ok p) ->
             let
@@ -864,7 +908,7 @@ update msg model =
                 done =
                     case a.mode of
                         Claiming ->
-                            "Saved. Sign in with " ++ Maybe.withDefault "your email" p.email ++ " on any device to pick up your games."
+                            p.name ++ " is yours. Sign in with that name and your password on any device. There's no email, so remember your password: it can't be reset."
 
                         SigningIn ->
                             "Welcome back, " ++ p.name ++ ". Your games from this browser are in your account now."
@@ -952,6 +996,52 @@ update msg model =
 
         AddFriend game ->
             ( model, Api.addFriend game FriendDone )
+
+        SearchInput s ->
+            let
+                q =
+                    oneWord s
+            in
+            ( { model
+                | search = q
+                , found =
+                    if q == "" then
+                        Nothing
+
+                    else
+                        model.found
+              }
+            , if q == "" then
+                Cmd.none
+
+              else
+                Task.perform (\_ -> SearchDue q) (Process.sleep 250)
+            )
+
+        SearchDue q ->
+            -- Only once they stop typing.
+            ( model
+            , if q == model.search then
+                Api.searchNames q (Found q)
+
+              else
+                Cmd.none
+            )
+
+        Found q (Ok people) ->
+            ( if q == model.search then
+                { model | found = Just ( q, people ) }
+
+              else
+                model
+            , Cmd.none
+            )
+
+        Found _ (Err e) ->
+            toast e model
+
+        AskFriend name ->
+            ( model, Api.askFriend name FriendDone )
 
         AcceptFriend id ->
             ( model, Api.acceptFriend id FriendDone )
@@ -1049,6 +1139,13 @@ ring text call model =
     ( { model | toast = Just ( n, text ), toastSeq = n, ringing = Just ( n, call ) }
     , Cmd.batch [ sound "call", Task.perform (\_ -> DismissToast n) (Process.sleep 12000) ]
     )
+
+
+{-| Names are one word: spaces go as they're typed (phones add them).
+-}
+oneWord : String -> String
+oneWord =
+    String.words >> String.concat
 
 
 {-| Opens the live socket for this player, afresh if it's someone new here
@@ -1761,7 +1858,7 @@ topbar model =
                         text ""
 
                       else
-                        a [ class "save-link", A.href "/account" ] [ text "Save your games" ]
+                        a [ class "save-link", A.href "/account" ] [ text "Claim your name" ]
                     , a [ class "me-chip", A.href "/account", A.title "Your account" ]
                         [ avatar me.player.name
                         , span [ class "me-name" ] [ text me.player.name ]
@@ -2042,12 +2139,13 @@ viewAddFriends model live =
         [ p [ class "muted" ]
             [ text
                 (if List.isEmpty live.friends then
-                    "Send a friend your link to add each other. When you're both here, start a game with one tap."
+                    "Add a friend, and when you're both here you can start a game with one tap."
 
                  else
-                    "Games start with the clock and side picked above. To add someone, send them your friend link."
+                    "Games start with the clock and side picked above. "
                 )
             ]
+        , viewSearch model live
         , div [ class "friend-add-row" ]
             [ button [ class "btn btn-ghost", E.onClick CopyFriendLink, A.disabled (model.friendCode == Nothing) ]
                 [ text
@@ -2068,6 +2166,67 @@ viewAddFriends model live =
                 (span [ class "muted small" ] [ text "People you've played" ]
                     :: List.map (\p -> button [ class "tc", E.onClick (AddFriend p.game), A.title ("Ask " ++ p.name ++ " to be friends") ] [ text ("+ " ++ p.name) ]) live.played
                 )
+        ]
+
+
+{-| Finding people by the name they claimed.
+-}
+viewSearch : Model -> Api.Live -> Html Msg
+viewSearch model live =
+    let
+        standing id =
+            live.friends |> List.filter (\f -> f.id == id) |> List.head |> Maybe.map .status
+
+        person ( id, name ) =
+            div [ class "found" ]
+                [ avatar name
+                , strong [ class "friend-text" ] [ text name ]
+                , case standing id of
+                    Just "friend" ->
+                        span [ class "muted small" ] [ text "Friends ✓" ]
+
+                    Just "outgoing" ->
+                        span [ class "muted small" ] [ text "Asked ✓" ]
+
+                    Just _ ->
+                        button [ class "btn btn-small btn-primary", E.onClick (AcceptFriend id) ] [ text "Accept" ]
+
+                    Nothing ->
+                        button [ class "btn btn-small btn-primary", E.onClick (AskFriend name), A.attribute "aria-label" ("Add " ++ name) ] [ text "Add" ]
+                ]
+    in
+    div [ class "friend-search" ]
+        [ input
+            [ A.type_ "search"
+            , A.value model.search
+            , E.onInput SearchInput
+            , A.maxlength 24
+            , A.placeholder "Find someone by name"
+            , A.attribute "aria-label" "Find someone by name"
+            , A.attribute "autocomplete" "off"
+            , A.attribute "autocapitalize" "off"
+            , A.attribute "spellcheck" "false"
+            ]
+            []
+        , case model.found of
+            Just ( q, [] ) ->
+                p [ class "muted small" ] [ text ("Nobody has claimed a name like “" ++ q ++ "”. Send them your friend link instead.") ]
+
+            Just ( _, people ) ->
+                div [ class "found-list" ] (List.map person people)
+
+            Nothing ->
+                text ""
+        , case model.me of
+            Just me ->
+                if me.player.claimed then
+                    text ""
+
+                else
+                    p [ class "muted small" ] [ a [ class "friend-watch", A.href "/account" ] [ text "Claim your name" ], text " so friends can find you too." ]
+
+            Nothing ->
+                text ""
         ]
 
 
@@ -4114,12 +4273,11 @@ viewAccount model =
                             [ h1 [] [ text me.player.name ]
                             , p [ class "muted" ]
                                 [ text
-                                    (case me.player.email of
-                                        Just e ->
-                                            "Saved account · " ++ e
+                                    (if me.player.claimed then
+                                        "Your claimed name"
 
-                                        Nothing ->
-                                            "Guest in this browser · " ++ String.fromInt (List.length me.games) ++ " games"
+                                     else
+                                        "Guest in this browser · " ++ String.fromInt (List.length me.games) ++ " games"
                                     )
                                 ]
                             ]
@@ -4141,7 +4299,19 @@ viewAccount model =
                         if me.player.claimed then
                             section [ class "card" ]
                                 [ h2 [] [ text "Signed in" ]
-                                , p [ class "muted" ] [ text "Your games are saved to your account. Sign in with the same email on another device to pick them up there." ]
+                                , p [ class "muted" ]
+                                    [ text
+                                        ("Sign in as "
+                                            ++ me.player.name
+                                            ++ " with your password on any device to pick up your games and friends. If you change your name, sign in with the new one."
+                                            ++ (if me.player.email == Nothing then
+                                                    ""
+
+                                                else
+                                                    " Your old email still works too."
+                                               )
+                                        )
+                                    ]
                                 , button [ class "btn btn-ghost", E.onClick SignOut ] [ text "Sign out of this browser" ]
                                 ]
 
@@ -4159,22 +4329,38 @@ viewAccountForm : AccountForm -> Html Msg
 viewAccountForm a =
     section [ class "card account-form" ]
         [ div [ class "seg" ]
-            [ button [ classList [ ( "on", a.mode == Claiming ) ], E.onClick (AccountMode Claiming) ] [ text "Save my games" ]
-            , button [ classList [ ( "on", a.mode == SigningIn ) ], E.onClick (AccountMode SigningIn) ] [ text "I have an account" ]
+            [ button [ classList [ ( "on", a.mode == Claiming ) ], E.onClick (AccountMode Claiming) ] [ text "Claim a name" ]
+            , button [ classList [ ( "on", a.mode == SigningIn ) ], E.onClick (AccountMode SigningIn) ] [ text "Sign in" ]
             ]
         , p [ class "muted" ]
             [ text
                 (case a.mode of
                     Claiming ->
-                        "You don't need an account to play. Your games live in this browser. Add an email and password to keep them for good and play from any device."
+                        "Make your name yours alone. Friends can find you by it, and it keeps your games and friends on any device. There's no email, so remember your password: it can't be reset."
 
                     SigningIn ->
-                        "Sign in to the account you saved before. Games you've played in this browser move into it."
+                        "Sign in with the name you claimed. If you saved your games with an email before, that works too. Games you've played in this browser move into it."
                 )
             ]
         , Html.form [ class "stack", E.onSubmit SubmitAccount ]
-            [ label [ A.for "email" ] [ text "Email" ]
-            , input [ A.id "email", A.type_ "email", A.value a.email, E.onInput EmailInput, A.attribute "autocomplete" "email", A.required True ] []
+            [ label [ A.for "account-name" ] [ text "Name" ]
+            , input
+                ([ A.id "account-name"
+                 , A.value a.name
+                 , E.onInput AccountName
+                 , A.attribute "autocomplete" "username"
+                 , A.attribute "autocapitalize" "off"
+                 , A.attribute "spellcheck" "false"
+                 , A.required True
+                 ]
+                    ++ (if a.mode == Claiming then
+                            [ A.maxlength 24 ]
+
+                        else
+                            []
+                       )
+                )
+                []
             , label [ A.for "password" ] [ text "Password" ]
             , input
                 [ A.id "password"
@@ -4191,7 +4377,7 @@ viewAccountForm a =
                     )
                 , A.placeholder
                     (if a.mode == Claiming then
-                        "At least 8 characters"
+                        "At least 6 characters"
 
                      else
                         ""
@@ -4211,7 +4397,7 @@ viewAccountForm a =
                             "One moment…"
 
                         ( Claiming, False ) ->
-                            "Save my games"
+                            "Claim it"
 
                         ( SigningIn, False ) ->
                             "Sign in"

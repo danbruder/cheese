@@ -17,6 +17,8 @@ module Api exposing
     , Status(..)
     , Summary
     , acceptFriend
+    , askFriend
+    , searchNames
     , addByLink
     , addFriend
     , answerInvite
@@ -534,18 +536,18 @@ createGame { clock, color, level, coach } =
 
 
 credentials : String -> String -> E.Value
-credentials email password =
-    E.object [ ( "email", E.string email ), ( "password", E.string password ) ]
+credentials name password =
+    E.object [ ( "name", E.string name ), ( "password", E.string password ) ]
 
 
 claim : String -> String -> (Result String Player -> msg) -> Cmd msg
-claim email password =
-    rpc "claim" (credentials email password) playerField
+claim name password =
+    rpc "claim" (credentials name password) playerField
 
 
 signIn : String -> String -> (Result String Player -> msg) -> Cmd msg
-signIn email password =
-    rpc "signIn" (credentials email password) playerField
+signIn name password =
+    rpc "signIn" (credentials name password) playerField
 
 
 signOut : (Result String Player -> msg) -> Cmd msg
@@ -608,3 +610,19 @@ invite { id, clock, color } =
 answerInvite : String -> Bool -> (Result String String -> msg) -> Cmd msg
 answerInvite game accept =
     rpc "answerInvite" (E.object [ ( "id", E.string game ), ( "accept", E.bool accept ) ]) (D.field "id" D.string)
+
+
+{-| Claimed names matching what's typed: `( id, name )`.
+-}
+searchNames : String -> (Result String (List ( Int, String )) -> msg) -> Cmd msg
+searchNames typed =
+    rpc "searchNames"
+        (E.object [ ( "name", E.string typed ) ])
+        (D.field "people" (D.list (D.map2 Tuple.pair (D.field "id" D.int) (D.field "name" D.string))))
+
+
+{-| Ask someone by their claimed name.
+-}
+askFriend : String -> (Result String () -> msg) -> Cmd msg
+askFriend name =
+    rpc "askFriend" (E.object [ ( "name", E.string name ) ]) done

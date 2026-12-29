@@ -1,6 +1,8 @@
 //! Players. Everyone is a player from their first visit: a long-lived
-//! cookie names a session row, which names a player. Claiming adds an email
-//! and password to that same player, so nothing moves. Signing in on another
+//! cookie names a session row, which names a player. Claiming a name puts a
+//! password on that same player, so nothing moves; the name is then theirs
+//! alone. There's no email and no recovery (accounts from before 2026-12-29
+//! have an email, which still signs them in). Signing in on another
 //! browser points that browser's session at the account and moves the
 //! guest's games over.
 
@@ -15,12 +17,15 @@ use crate::util::{oops, random_u32, sha256, token};
 pub struct Player {
     pub id: i64,
     pub name: String,
+    /// Only accounts from before names were claimed have one.
     pub email: Option<String>,
+    /// The claimed name folded for comparing (`key_of`), once it's claimed.
+    pub key: Option<String>,
 }
 
 impl Player {
     pub fn claimed(&self) -> bool {
-        self.email.is_some()
+        self.key.is_some()
     }
 }
 
@@ -32,21 +37,21 @@ const PIECES: &[&str] = &["Knight", "Bishop", "Rook", "Pawn", "Queen", "King", "
 
 pub fn suggested_name() -> String {
     let r = random_u32() as usize;
-    format!("{} {}", CHEESES[r % CHEESES.len()], PIECES[(r / CHEESES.len()) % PIECES.len()])
+    format!("{}{}", CHEESES[r % CHEESES.len()], PIECES[(r / CHEESES.len()) % PIECES.len()])
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Player> {
-    Ok(Player { id: r.get(0)?, name: r.get(1)?, email: r.get(2)? })
+    Ok(Player { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, key: r.get(3)? })
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Player>> {
-    Ok(conn.query_row("SELECT id, name, email FROM players WHERE id = ?1", [id], row).optional()?)
+    Ok(conn.query_row("SELECT id, name, email, name_key FROM players WHERE id = ?1", [id], row).optional()?)
 }
 
 pub fn by_token(conn: &Connection, token: &str) -> Result<Option<Player>> {
     Ok(conn
         .query_row(
-            "SELECT p.id, p.name, p.email FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.token_hash = ?1",
+            "SELECT p.id, p.name, p.email, p.name_key FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.token_hash = ?1",
             [sha256(token)],
             row,
         )
@@ -80,90 +85,173 @@ pub fn bot_level(conn: &Connection, id: i64) -> Result<Option<u8>> {
 
 /// A new guest and the session token for their cookie.
 pub fn create_guest(conn: &Connection) -> Result<(Player, String)> {
-    let name = suggested_name();
+    let mut name = suggested_name();
+    while claimed_by(conn, &name)?.is_some() {
+        name = format!("{}{}", suggested_name(), 2 + random_u32() % 998);
+    }
     let now = now();
     conn.execute("INSERT INTO players (name, created_at, seen_at) VALUES (?1, ?2, ?2)", params![name, now])?;
     let id = conn.last_insert_rowid();
     let t = new_session(conn, id)?;
-    Ok((Player { id, name, email: None }, t))
+    Ok((Player { id, name, email: None, key: None }, t))
 }
 
+/// Names are one word: letters (any language), digits and - _ ' . only.
 pub fn clean_name(name: &str) -> Result<String> {
-    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.trim();
     if name.is_empty() {
         return Err(oops("Pick a name first."));
+    }
+    if name.contains(char::is_whitespace) {
+        return Err(oops("Names can't have spaces. Try one word, like BigCheese."));
     }
     if name.chars().count() > 24 {
         return Err(oops("Keep your name to 24 characters."));
     }
-    Ok(name)
+    let ok = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '\'' | '.');
+    if !name.chars().all(ok) || !name.contains(char::is_alphanumeric) {
+        return Err(oops("Names can only have letters, numbers and - _ ' ."));
+    }
+    Ok(name.into())
 }
 
-pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<String> {
+/// A name folded for comparing: "Dan", "dan" and "D an" are one name.
+pub fn key_of(name: &str) -> String {
+    name.split_whitespace().collect::<String>().to_lowercase()
+}
+
+/// Who has claimed this name.
+pub fn claimed_by(conn: &Connection, name: &str) -> Result<Option<i64>> {
+    Ok(conn.query_row("SELECT id FROM players WHERE name_key = ?1", [key_of(name)], |r| r.get(0)).optional()?)
+}
+
+/// `clean_name`, if nobody else has claimed it.
+fn free_name(conn: &Connection, id: i64, name: &str) -> Result<String> {
     let name = clean_name(name)?;
-    conn.execute("UPDATE players SET name = ?1 WHERE id = ?2", params![name, id])?;
+    match claimed_by(conn, &name)? {
+        Some(other) if other != id => Err(oops(format!("“{name}” is already claimed. Sign in if it's yours, or pick another name."))),
+        _ => Ok(name),
+    }
+}
+
+/// Changes your name; if it's claimed, the new one is claimed instead.
+pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<String> {
+    let name = free_name(conn, id, name)?;
+    conn.execute(
+        "UPDATE players SET name = ?1, name_key = CASE WHEN name_key IS NULL THEN NULL ELSE ?2 END WHERE id = ?3",
+        params![name, key_of(&name), id],
+    )?;
     Ok(name)
 }
 
-fn clean_email(email: &str) -> Result<String> {
-    let email = email.trim().to_lowercase();
-    let ok = email.len() <= 200
-        && email.split_once('@').is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.starts_with('.') && !b.ends_with('.'));
-    if !ok {
-        return Err(oops("That email doesn't look right."));
+/// Accounts claimed with an email, before names were unique, get their name.
+/// If two have the same one, the oldest keeps it and the next is "Dan2".
+pub fn give_names(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    let old: Vec<(i64, String)> = tx
+        .prepare("SELECT id, name FROM players WHERE password_hash IS NOT NULL AND name_key IS NULL ORDER BY id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, name) in old {
+        // "@" is what tells an email from a name when signing in.
+        let base: String = name.chars().filter(|c| !c.is_whitespace() && *c != '@').collect();
+        let base = if base.is_empty() { suggested_name() } else { base };
+        let mut name = base.clone();
+        let mut n = 2;
+        while claimed_by(&tx, &name)?.is_some() {
+            name = format!("{base}{n}");
+            n += 1;
+        }
+        tx.execute("UPDATE players SET name = ?1, name_key = ?2 WHERE id = ?3", params![name, key_of(&name), id])?;
     }
-    Ok(email)
+    tx.commit()?;
+    Ok(())
 }
 
-/// Turns a guest into an account: their games and name stay as they are.
-pub fn claim(conn: &Connection, id: i64, email: &str, password: &str) -> Result<Player> {
-    let email = clean_email(email)?;
-    if password.chars().count() < 8 {
-        return Err(oops("Use at least 8 characters for your password."));
-    }
-    let p = get(conn, id)?.ok_or_else(|| oops("unauthorized"))?;
-    if p.claimed() {
-        return Err(oops("This account is already saved."));
-    }
-    let taken: bool = conn.query_row("SELECT count(*) FROM players WHERE email = ?1", [&email], |r| r.get::<_, i64>(0))? > 0;
-    if taken {
-        return Err(oops("That email already has an account. Sign in instead."));
-    }
-    let hash = bcrypt::hash(password, bcrypt_cost())?;
-    conn.execute("UPDATE players SET email = ?1, password_hash = ?2 WHERE id = ?3", params![email, hash, id])?;
-    Ok(Player { email: Some(email), ..p })
+/// Hashing takes a good fraction of a second of one core, so only a couple
+/// run at once, off the async threads and with no database connection held.
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+pub async fn hash(password: String) -> Result<String> {
+    let _permit = HASHING.acquire().await?;
+    Ok(tokio::task::spawn_blocking(move || bcrypt::hash(password, bcrypt_cost())).await??)
+}
+
+pub async fn verify(password: String, stored: String) -> bool {
+    let Ok(_permit) = HASHING.acquire().await else { return false };
+    tokio::task::spawn_blocking(move || bcrypt::verify(password, &stored).unwrap_or(false)).await.unwrap_or(false)
 }
 
 fn bcrypt_cost() -> u32 {
     if cfg!(test) { 4 } else { bcrypt::DEFAULT_COST }
 }
 
-/// Checks an email and password. On success the browser's session moves to
-/// the account; if it was an unclaimed guest, its games move too.
-/// Returns the account and a fresh session token.
-pub fn sign_in(conn: &mut Connection, guest: Option<i64>, email: &str, password: &str) -> Result<(Player, String)> {
-    let email = email.trim().to_lowercase();
-    let found: Option<(i64, String)> = conn
-        .query_row("SELECT id, password_hash FROM players WHERE email = ?1 AND password_hash IS NOT NULL", [&email], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
-    let Some((id, hash)) = found else {
-        return Err(oops("That email and password don't match."));
-    };
-    if !bcrypt::verify(password, &hash).unwrap_or(false) {
-        return Err(oops("That email and password don't match."));
+/// Whether this player can claim this name with this password, before the
+/// slow hashing.
+pub fn check_claim(conn: &Connection, id: i64, name: &str, password: &str) -> Result<()> {
+    if get(conn, id)?.ok_or_else(|| oops("unauthorized"))?.claimed() {
+        return Err(oops("You've already claimed a name."));
     }
+    free_name(conn, id, name)?;
+    match password.chars().count() {
+        0..6 => Err(oops("Use at least 6 characters for your password.")),
+        6..=128 => Ok(()),
+        _ => Err(oops("That password is too long.")),
+    }
+}
+
+/// Turns a guest into an account: their games and friends stay as they are.
+/// `hash` is the password's, after `check_claim`.
+pub fn claim(conn: &Connection, id: i64, name: &str, hash: &str) -> Result<Player> {
+    let name = free_name(conn, id, name)?;
+    conn.execute(
+        "UPDATE players SET name = ?1, name_key = ?2, password_hash = ?3 WHERE id = ?4 AND name_key IS NULL",
+        params![name, key_of(&name), hash, id],
+    )?;
+    get(conn, id)?.ok_or_else(|| oops("unauthorized"))
+}
+
+pub const WRONG: &str = "That name and password don't match.";
+
+/// The account and password hash for a claimed name (or an older account's
+/// email: names never have an "@").
+pub fn account(conn: &Connection, who: &str) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, password_hash FROM players WHERE password_hash IS NOT NULL AND (name_key = ?1 OR (instr(?1, '@') AND email = ?1))",
+            [key_of(who)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Signs in to an account whose password has been checked. An unclaimed
+/// guest's games and friends move into it. Returns a fresh session token.
+pub fn sign_in(conn: &mut Connection, guest: Option<i64>, id: i64) -> Result<(Player, String)> {
     let tx = conn.transaction()?;
     if let Some(g) = guest.filter(|&g| g != id) {
-        let guest_claimed: bool = tx.query_row("SELECT email IS NOT NULL FROM players WHERE id = ?1", [g], |r| r.get(0)).unwrap_or(true);
-        if !guest_claimed {
+        if get(&tx, g)?.is_some_and(|p| !p.claimed()) {
             merge(&tx, g, id)?;
         }
     }
     let t = new_session(&tx, id)?;
     tx.commit()?;
     Ok((get(conn, id)?.expect("account"), t))
+}
+
+/// Claimed names matching what someone's typed: names starting with it
+/// first, then names containing it. Never you.
+pub fn search(conn: &Connection, me: i64, typed: &str, limit: i64) -> Result<Vec<(i64, String)>> {
+    let q = key_of(typed);
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut st = conn.prepare(
+        "SELECT id, name FROM players WHERE id != ?1 AND instr(name_key, ?2) > 0
+         ORDER BY instr(name_key, ?2) = 1 DESC, length(name_key), name_key LIMIT ?3",
+    )?;
+    let rows = st.query_map(params![me, q, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Moves a guest's games to `into`, except games between the two (which
@@ -208,11 +296,12 @@ mod tests {
         assert_eq!(by_token(&conn, &ta).unwrap().unwrap().id, a.id);
         assert!(by_token(&conn, "nope").unwrap().is_none());
 
-        assert!(claim(&conn, a.id, "bad", "password1").is_err());
-        assert!(claim(&conn, a.id, "a@example.com", "short").is_err());
-        let a = claim(&conn, a.id, " A@Example.com ", "password1").unwrap();
-        assert_eq!(a.email.as_deref(), Some("a@example.com"));
-        assert!(claim(&conn, a.id, "a@example.com", "password1").is_err());
+        assert!(check_claim(&conn, a.id, "Big Cheese", "password").is_err());
+        assert!(check_claim(&conn, a.id, "Ann", "short").is_err());
+        check_claim(&conn, a.id, "Ann", "secret").unwrap();
+        let a = claim(&conn, a.id, " Ann ", "hash").unwrap();
+        assert!(a.claimed() && a.name == "Ann");
+        assert!(check_claim(&conn, a.id, "Other", "secret").is_err(), "one name each");
 
         // A second browser plays a game as a guest, then signs in.
         let (b, _) = create_guest(&conn).unwrap();
@@ -222,20 +311,36 @@ mod tests {
             params![b.id, c.id],
         )
         .unwrap();
-        assert!(sign_in(&mut conn, Some(b.id), "a@example.com", "wrong").is_err());
-        let (acct, tok) = sign_in(&mut conn, Some(b.id), "a@example.com", "password1").unwrap();
+        assert_eq!(account(&conn, "ann").unwrap(), Some((a.id, "hash".into())));
+        assert!(account(&conn, "nobody").unwrap().is_none());
+        let (acct, tok) = sign_in(&mut conn, Some(b.id), a.id).unwrap();
         assert_eq!(acct.id, a.id);
         assert_eq!(by_token(&conn, &tok).unwrap().unwrap().id, a.id);
         let white: i64 = conn.query_row("SELECT white_id FROM games WHERE id = 'g1'", [], |r| r.get(0)).unwrap();
         assert_eq!(white, a.id);
-        // Someone else's claimed account trying to claim this email fails.
-        assert!(claim(&conn, c.id, "a@example.com", "password1").is_err());
+        // Nobody else can claim the name or go by it.
+        assert!(check_claim(&conn, c.id, "ANN", "secret").is_err());
+        assert!(claim(&conn, c.id, "ann", "hash").is_err());
+        assert!(rename(&conn, c.id, "ann").is_err());
+        // A new name frees the old one.
+        rename(&conn, a.id, "ANN").unwrap();
+        rename(&conn, a.id, "Annie").unwrap();
+        assert!(account(&conn, "ann").unwrap().is_none());
+        rename(&conn, c.id, "ann").unwrap();
+        assert!(!get(&conn, c.id).unwrap().unwrap().claimed());
+        let found: Vec<_> = search(&conn, c.id, "NNI", 5).unwrap();
+        assert_eq!(found, [(a.id, "Annie".to_string())]);
+        assert!(search(&conn, a.id, "ann", 5).unwrap().is_empty(), "not you, and not guests");
+        assert!(search(&conn, c.id, "%", 5).unwrap().is_empty());
     }
 
     #[test]
     fn names_are_tidied() {
-        assert_eq!(clean_name("  Big   Cheese ").unwrap(), "Big Cheese");
+        assert_eq!(clean_name(" BigCheese ").unwrap(), "BigCheese");
         assert!(clean_name("   ").is_err());
+        assert!(clean_name("Big Cheese").is_err());
+        assert!(clean_name("a@b.c").is_err());
+        assert!(clean_name("Gruyère_7").is_ok());
         assert!(clean_name(&"x".repeat(25)).is_err());
     }
 }

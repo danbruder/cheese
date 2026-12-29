@@ -12,6 +12,7 @@ mod engine;
 mod friends;
 mod game;
 mod hub;
+mod limits;
 mod piper;
 mod players;
 mod presence;
@@ -533,17 +534,37 @@ mod tests {
         assert_eq!(v["games"][0]["status"], "waiting");
 
         // Claim, then sign in from a second browser that played as a guest.
-        let (s, _, v) = send(&app, rpc_req("claim", json!({"email": "dan@example.com", "password": "hunter22"}), Some(&c))).await;
+        let (s, _, v) = send(&app, rpc_req("claim", json!({"name": "Dan", "password": "hunter22"}), Some(&c))).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         let (_, h2, _) = send(&app, rpc_req("me", json!({}), None)).await;
         let c2 = cookie_of(&h2);
         send(&app, rpc_req("createGame", json!({"clock": "none", "color": "random"}), Some(&c2))).await;
-        let (s, h3, v) = send(&app, rpc_req("signIn", json!({"email": "dan@example.com", "password": "hunter22"}), Some(&c2))).await;
+        let (s, _, _) = send(&app, rpc_req("setName", json!({"name": "dan"}), Some(&c2))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "claimed");
+        let (_, _, v) = send(&app, rpc_req("searchNames", json!({"name": "da"}), Some(&c2))).await;
+        assert_eq!(v["people"], json!([{"id": id, "name": "Dan"}]));
+        assert_eq!(send(&app, rpc_req("askFriend", json!({"name": "nobody"}), Some(&c2))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&app, rpc_req("askFriend", json!({"name": "Dan"}), Some(&c))).await.0, StatusCode::BAD_REQUEST, "yourself");
+        assert_eq!(send(&app, rpc_req("askFriend", json!({"name": "dan"}), Some(&c2))).await.0, StatusCode::OK);
+        let me = id.as_i64().unwrap();
+        assert_eq!(friends::list(&app.db.read(), me).unwrap()[0].status, "incoming");
+        send(&app, rpc_req("removeFriend", json!({"id": friends::list(&app.db.read(), me).unwrap()[0].id}), Some(&c))).await;
+        let wrong = || rpc_req("signIn", json!({"name": "Dan", "password": "nope"}), Some(&c2));
+        let (s, _, v) = send(&app, wrong()).await;
+        assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some(players::WRONG)));
+        let (s, h3, v) = send(&app, rpc_req("signIn", json!({"name": "dan", "password": "hunter22"}), Some(&c2))).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["player"]["id"], id);
         let c3 = cookie_of(&h3);
         let (_, _, v) = send(&app, rpc_req("me", json!({}), Some(&c3))).await;
         assert_eq!(v["games"].as_array().unwrap().len(), 2, "the guest's game came along");
+
+        // Guessing runs out, even with the right password at last.
+        for _ in 0..9 {
+            send(&app, wrong()).await;
+        }
+        let (s, _, _) = send(&app, rpc_req("signIn", json!({"name": "Dan", "password": "hunter22"}), None)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
 
         let (s, _, v) = send(&app, rpc_req("nope", json!({}), Some(&c3))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);

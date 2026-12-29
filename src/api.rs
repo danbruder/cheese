@@ -1,6 +1,6 @@
 //! The JSON RPC methods (`POST /rpc/{method}`) and the cookie that says who
 //! you are. There is no log in: the first request from a browser makes a
-//! guest player and a ten-year cookie. Claiming adds an email and password.
+//! guest player and a ten-year cookie. Claiming a name adds a password.
 
 use anyhow::Result;
 use axum::http::HeaderMap;
@@ -12,6 +12,7 @@ use crate::chess::Side;
 use crate::friends;
 use crate::game::{self, Game, TimeControl};
 use crate::hub::Action;
+use crate::limits::{self, Rule};
 use crate::players::{self, Player};
 use crate::store;
 use crate::util::oops;
@@ -34,6 +35,7 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 pub struct Ctx {
     pub player: Player,
     pub token: String,
+    pub ip: String,
     pub set_cookies: Vec<String>,
 }
 
@@ -48,14 +50,14 @@ impl Ctx {
     pub fn load(app: &App, headers: &HeaderMap) -> Result<Ctx> {
         if let Some(t) = cookie(headers, COOKIE) {
             if let Some(p) = players::by_token(&app.db.read(), &t)? {
-                let mut ctx = Ctx { player: p, token: t.clone(), set_cookies: vec![] };
+                let mut ctx = Ctx { player: p, token: t.clone(), ip: limits::client_ip(headers), set_cookies: vec![] };
                 // Re-issue so the ten years count from the last visit.
                 ctx.set_session(app, &t);
                 return Ok(ctx);
             }
         }
         let (p, t) = players::create_guest(&app.db.write())?;
-        let mut ctx = Ctx { player: p, token: t.clone(), set_cookies: vec![] };
+        let mut ctx = Ctx { player: p, token: t.clone(), ip: limits::client_ip(headers), set_cookies: vec![] };
         ctx.set_session(app, &t);
         Ok(ctx)
     }
@@ -226,7 +228,9 @@ fn import_game(app: &App, me: i64, b: ImportIn) -> Result<Option<String>> {
 
 #[derive(Deserialize)]
 struct Credentials {
-    email: String,
+    /// A claimed name, or the email of an account from before those.
+    #[serde(alias = "email")]
+    name: String,
     password: String,
 }
 
@@ -242,6 +246,13 @@ fn answer(app: &App, me: i64, game: &str, accept: bool) -> Result<()> {
     }
     friends::decline(&app.db.write(), game)?;
     app.hub.act(&room, from, Action::Abort)
+}
+
+fn limit(app: &App, what: &'static str, key: &str, rule: Rule) -> Result<()> {
+    if app.limits.take(what, key, rule) {
+        return Ok(());
+    }
+    Err(oops("That's a lot of tries. Wait a few minutes, then try again."))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(body: &Value) -> Result<T> {
@@ -327,6 +338,25 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             friends_changed(app, me, them);
             Ok(json!({}))
         }
+        // Claimed names, as you type one.
+        "searchNames" => {
+            let b: NameIn = parse(body)?;
+            limit(app, "search", &ctx.ip, limits::SEARCH)?;
+            let people = players::search(&app.db.read(), me, &b.name, 8)?;
+            Ok(json!({"people": people.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}))
+        }
+        // Ask someone by their claimed name.
+        "askFriend" => {
+            let b: NameIn = parse(body)?;
+            let them = players::claimed_by(&app.db.read(), &b.name)?.ok_or_else(|| oops("Nobody has claimed that name."))?;
+            if them == me {
+                return Err(oops("That's you!"));
+            }
+            limit(app, "ask", &ctx.ip, limits::ASK)?;
+            friends::ask(&app.db.write(), me, them)?;
+            friends_changed(app, me, them);
+            Ok(json!({}))
+        }
         "acceptFriend" => {
             let b: FriendIn = parse(body)?;
             friends::accept(&app.db.write(), me, b.id)?;
@@ -377,14 +407,34 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
         }
         "claim" => {
             let b: Credentials = parse(body)?;
-            let p = players::claim(&app.db.write(), me, &b.email, &b.password)?;
+            players::check_claim(&app.db.read(), me, &b.name, &b.password)?;
+            limit(app, "claim", &ctx.ip, limits::CLAIM)?;
+            let hash = players::hash(b.password).await?;
+            let p = players::claim(&app.db.write(), me, &b.name, &hash)?;
             ctx.player = p;
+            app.hub_rename(me);
             Ok(json!({"player": player_json(&ctx.player)}))
         }
         "signIn" => {
             let b: Credentials = parse(body)?;
             let guest = (!ctx.player.claimed()).then_some(me);
-            let (p, token) = players::sign_in(&mut app.db.write(), guest, &b.email, &b.password)?;
+            // Per IP, and per name from anywhere, so guessing someone's
+            // password takes years.
+            let key = players::key_of(&b.name);
+            if !app.limits.has("login-name", &key, limits::LOGIN_NAME) {
+                return Err(oops("That's a lot of tries. Wait a few minutes, then try again."));
+            }
+            limit(app, "login", &ctx.ip, limits::LOGIN_IP)?;
+            let found = players::account(&app.db.read(), &b.name)?;
+            let id = match found {
+                Some((id, hash)) => players::verify(b.password, hash).await.then_some(id),
+                None => None,
+            };
+            let Some(id) = id else {
+                app.limits.take("login-name", &key, limits::LOGIN_NAME);
+                return Err(oops(players::WRONG));
+            };
+            let (p, token) = players::sign_in(&mut app.db.write(), guest, id)?;
             let old = std::mem::replace(&mut ctx.token, token.clone());
             let _ = players::sign_out(&app.db.write(), &old);
             ctx.set_cookies.clear();

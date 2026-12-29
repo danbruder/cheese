@@ -1212,3 +1212,9 @@ html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 
 @keyframes inviteIn { from { opacity: 0; transform: translateY(-24px) scale(0.96); } }
 .chip-add { color: var(--gold); }
 .chip-add:hover { background: var(--surface-3); }
+
+.friend-search { display: grid; gap: 10px; max-width: 440px; }
+.friend-search input { -webkit-appearance: none; appearance: none; }
+.found-list { display: grid; gap: 2px; padding: 6px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+.found { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 6px; }
+.found .btn { min-height: 38px; }

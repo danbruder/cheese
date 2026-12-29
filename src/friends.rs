@@ -1,7 +1,6 @@
-//! Friends, and inviting them to a game. Names aren't unique here and
-//! nobody has to sign up, so there's no adding by name: you become friends
-//! through your friend link (`/f/{code}`), or by asking someone you've
-//! played. An invite is a waiting game with `invited_id` set.
+//! Friends, and inviting them to a game. You ask someone by their claimed
+//! name (`players::search`) or after playing them, and they accept; or they
+//! open your friend link (`/f/{code}`) and you're friends at once. An invite is a waiting game with `invited_id` set.
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
