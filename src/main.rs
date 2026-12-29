@@ -12,6 +12,7 @@ mod engine;
 mod friends;
 mod game;
 mod hub;
+mod leaderboard;
 mod limits;
 mod piper;
 mod players;
@@ -82,6 +83,7 @@ fn router(app: App) -> Router {
         .route("/apple-touch-icon.png", get(|h: HeaderMap| async move { serve("icon-180.png", &h) }))
         .route("/g/{id}", get(game_page))
         .route("/f/{code}", get(friend_page))
+        .route("/leaderboard", get(leaderboard_page))
         // At the root so it can keep every page offline.
         .route("/sw.js", get(|h: HeaderMap| async move { serve("sw.js", &h) }))
         .fallback(get(index))
@@ -451,6 +453,10 @@ async fn index(State(app): State<App>, headers: HeaderMap) -> Response {
     page(&app, &headers, "Cheese · play chess with a friend", TAGLINE)
 }
 
+async fn leaderboard_page(State(app): State<App>, headers: HeaderMap) -> Response {
+    page(&app, &headers, "Leaderboard · Cheese", "Who wins the biggest share of their chess games.")
+}
+
 /// A shared link previews as an invitation from whoever made the game.
 async fn game_page(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Response {
     let host = (|| {
@@ -549,6 +555,8 @@ mod tests {
         let me = id.as_i64().unwrap();
         assert_eq!(friends::list(&app.db.read(), me).unwrap()[0].status, "incoming");
         send(&app, rpc_req("removeFriend", json!({"id": friends::list(&app.db.read(), me).unwrap()[0].id}), Some(&c))).await;
+        let (s, _, v) = send(&app, rpc_req("leaderboard", json!({}), Some(&c))).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({"players": [], "you": null})));
         let wrong = || rpc_req("signIn", json!({"name": "Dan", "password": "nope"}), Some(&c2));
         let (s, _, v) = send(&app, wrong()).await;
         assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some(players::WRONG)));

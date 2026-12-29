@@ -773,6 +773,30 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 
 .empty-page { display: grid; justify-items: center; gap: 14px; padding: 12vh 0; text-align: center; }
 
+/* ------------------------------------------------------------ leaderboard */
+
+.board-link { display: flex; align-items: center; gap: 7px; min-height: 40px; color: var(--muted); font-weight: 600; font-size: 0.88rem; transition: color 0.2s; }
+.board-link:hover, .board-link.on { color: var(--gold); }
+.leaderboard { max-width: 560px; margin: 0 auto; display: grid; gap: 20px; }
+.leaderboard h1 { font-size: 2rem; margin-bottom: 6px; }
+.scores { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.score {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 64px; padding: 10px 16px 10px 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.score.you { border-color: var(--gold); background: var(--surface-2); }
+.score .avatar { width: 38px; height: 38px; font-size: 1rem; }
+.score-rank { flex: none; min-width: 26px; text-align: center; color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }
+.score-rank.first { color: var(--gold); }
+.score-pct { font-family: var(--display); font-size: 1.5rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.my-score { flex: none; margin-left: auto; display: grid; justify-items: end; }
+.my-score .score-pct { font-size: 1.9rem; color: var(--gold); }
+.account-head > div { min-width: 0; }
+.account-head h1 { overflow-wrap: anywhere; }
+
 /* ------------------------------------------------------------ toast */
 
 .toast {
@@ -815,7 +839,11 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   .play { --board: calc(100vw - 20px); gap: 12px; }
   .overlay { border-radius: 6px; padding: 4%; }
   .clock { min-width: 92px; font-size: 1.3rem; padding: 6px 12px; }
-  .save-link { display: none; }
+  .save-link, .board-link span { display: none; }
+  .account-head { gap: 12px; }
+  .account-head .avatar { width: 44px; height: 44px; font-size: 1.15rem; }
+  .account-head h1 { font-size: 1.3rem; }
+  .my-score .score-pct { font-size: 1.6rem; }
   .me-name { max-width: 10ch; }
   .hero h1 { font-size: clamp(2.2rem, 11vw, 2.7rem); }
   .lede { font-size: 1rem; }

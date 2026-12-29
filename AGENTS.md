@@ -21,6 +21,8 @@ Backend (`src/`):
   by claimed name (`searchNames`, `askFriend`), by friend link (`/f/{code}`,
   friends at once) or by asking someone you've played. An invite is a waiting game with `invited_id`; it shows on the
   friend's pages while whoever sent it has that game open.
+- `leaderboard.rs`: share of finished games against people each claimed
+  name has won (`/leaderboard`), and your own for the account page.
 - `presence.rs`: who has a page open (`/live` socket, one per page), and the
   pulse that makes every live socket send a fresh `api::live_view`. Bump it
   when anything in that view changes.
@@ -60,7 +62,7 @@ Offline (`local/`, `static/local.js`, `static/sw.js`):
   versioned migrations.
 
 Frontend (`frontend/src/`):
-- `Main.elm`: routes, model, update, all views (home, game, account),
+- `Main.elm`: routes, model, update, all views (home, game, account, leaderboard),
   including the coach card (`viewCoach`) and board arrows (`viewArrows`).
 - `Api.elm`: types, decoders, RPC calls. `Chess.elm`: board helpers
   (tested in `frontend/tests`).

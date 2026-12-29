@@ -6,12 +6,14 @@ module Api exposing
     , Game
     , Hint
     , Invite
+    , Leaderboard
     , Live
     , Played
     , Ranks
     , Me
     , Note
     , Player
+    , Score
     , Seat
     , ServerMsg(..)
     , Status(..)
@@ -27,6 +29,7 @@ module Api exposing
     , friendCode
     , friendLink
     , invite
+    , leaderboard
     , liveDecoder
     , removeFriend
     , errorText
@@ -553,6 +556,43 @@ signIn name password =
 signOut : (Result String Player -> msg) -> Cmd msg
 signOut =
     rpc "signOut" (E.object []) playerField
+
+
+
+-- LEADERBOARD
+
+
+{-| Someone's finished games against other people, and how many they won.
+-}
+type alias Score =
+    { id : Int
+    , name : String
+    , wins : Int
+    , games : Int
+    }
+
+
+{-| Claimed names, best first, and your own score once you've finished a game.
+-}
+type alias Leaderboard =
+    { players : List Score
+    , you : Maybe Score
+    }
+
+
+leaderboard : (Result String Leaderboard -> msg) -> Cmd msg
+leaderboard =
+    let
+        score =
+            D.map4 Score
+                (D.field "id" D.int)
+                (D.field "name" D.string)
+                (D.field "wins" D.int)
+                (D.field "games" D.int)
+    in
+    rpc "leaderboard"
+        (E.object [])
+        (D.map2 Leaderboard (D.field "players" (D.list score)) (D.field "you" (D.nullable score)))
 
 
 

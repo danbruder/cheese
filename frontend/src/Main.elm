@@ -117,6 +117,7 @@ type Route
     = Home
     | Play String
     | Account
+    | Leaderboard
     | FriendLink String
     | NotFound
 
@@ -128,6 +129,7 @@ route url =
             [ P.map Home P.top
             , P.map Play (P.s "g" </> P.string)
             , P.map Account (P.s "account")
+            , P.map Leaderboard (P.s "leaderboard")
             , P.map FriendLink (P.s "f" </> P.string)
             ]
         )
@@ -160,6 +162,7 @@ type alias Model =
     , call : Maybe String
     , play : Maybe PlayState
     , account : AccountForm
+    , leaderboard : Maybe (Result String Api.Leaderboard)
     , toast : Maybe ( Int, String )
     , toastSeq : Int
 
@@ -300,6 +303,7 @@ init flags url key =
             , coachHelp = flags.coachHelp
             , play = Nothing
             , account = emptyAccount
+            , leaderboard = Nothing
             , toast = Nothing
             , toastSeq = 0
             , ringing = Nothing
@@ -356,6 +360,12 @@ enter r model =
                 [ case r of
                     FriendLink code ->
                         Api.friendLink code GotFriendLink
+
+                    Leaderboard ->
+                        Api.leaderboard GotLeaderboard
+
+                    Account ->
+                        Api.leaderboard GotLeaderboard
 
                     _ ->
                         Cmd.none
@@ -439,6 +449,7 @@ type Msg
     | ChatInput String
     | SendChat
     | LiveMessage D.Value
+    | GotLeaderboard (Result String Api.Leaderboard)
     | GotFriendCode (Result String String)
     | CopyFriendLink
     | UncopyFriendLink
@@ -913,7 +924,7 @@ update msg model =
                         SigningIn ->
                             "Welcome back, " ++ p.name ++ ". Your games from this browser are in your account now."
             in
-            ( setPlayer p { model | account = { a | busy = False, password = "", done = Just done } }, Api.me GotMe )
+            ( setPlayer p { model | account = { a | busy = False, password = "", done = Just done } }, Cmd.batch [ Api.me GotMe, Api.leaderboard GotLeaderboard ] )
 
         AccountDone (Err e) ->
             let
@@ -926,7 +937,7 @@ update msg model =
             ( model, Api.signOut SignedOut )
 
         SignedOut (Ok _) ->
-            ( { model | account = emptyAccount }, Cmd.batch [ Api.me GotMe, Nav.pushUrl model.key "/" ] )
+            ( { model | account = emptyAccount, leaderboard = Nothing }, Cmd.batch [ Api.me GotMe, Nav.pushUrl model.key "/" ] )
 
         SignedOut (Err e) ->
             toast e model
@@ -967,6 +978,9 @@ update msg model =
 
                 Err _ ->
                     ( model, checkVersion () )
+
+        GotLeaderboard r ->
+            ( { model | leaderboard = Just r }, Cmd.none )
 
         GotFriendCode r ->
             ( { model | friendCode = Result.toMaybe r }, Cmd.none )
@@ -1776,6 +1790,9 @@ view model =
             ( _, Account ) ->
                 "Your account · Cheese"
 
+            ( _, Leaderboard ) ->
+                "Leaderboard · Cheese"
+
             _ ->
                 "Cheese · play chess with a friend"
     , body =
@@ -1796,6 +1813,9 @@ view model =
 
                     Account ->
                         viewAccount model
+
+                    Leaderboard ->
+                        viewLeaderboard model
 
                     FriendLink code ->
                         viewFriendLink model code
@@ -1859,6 +1879,8 @@ topbar model =
 
                       else
                         a [ class "save-link", A.href "/account" ] [ text "Claim your name" ]
+                    , a [ classList [ ( "board-link", True ), ( "on", model.route == Leaderboard ) ], A.href "/leaderboard", A.attribute "aria-label" "Leaderboard" ]
+                        [ trophy, span [] [ text "Leaderboard" ] ]
                     , a [ class "me-chip", A.href "/account", A.title "Your account" ]
                         [ avatar me.player.name
                         , span [ class "me-name" ] [ text me.player.name ]
@@ -4251,6 +4273,97 @@ viewActions p g =
 
 
 
+-- LEADERBOARD
+
+
+viewLeaderboard : Model -> Html Msg
+viewLeaderboard model =
+    let
+        me =
+            Maybe.map .player model.me
+
+        row i s =
+            li [ classList [ ( "score", True ), ( "you", Maybe.map .id me == Just s.id ) ] ]
+                [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
+                , avatar s.name
+                , div [ class "friend-text" ]
+                    [ strong [] [ text s.name ]
+                    , span [ class "muted small" ] [ text (wonOf s) ]
+                    ]
+                , strong [ class "score-pct" ] [ text (winPercent s) ]
+                ]
+    in
+    div [ class "leaderboard rise" ]
+        [ div []
+            [ h1 [] [ text "Leaderboard" ]
+            , p [ class "muted" ] [ text "The share of games won against other people. Draws count as games played. Games against the computer don't count." ]
+            ]
+        , case model.leaderboard of
+            Nothing ->
+                text ""
+
+            Just (Err e) ->
+                p [ class "form-error" ] [ text e ]
+
+            Just (Ok board) ->
+                if List.isEmpty board.players then
+                    div [ class "games-empty" ] [ text "Nobody's on the board yet. Claim your name and finish a game with a friend to be the first." ]
+
+                else
+                    ol [ class "scores" ] (List.indexedMap row board.players)
+        , case me of
+            Just player ->
+                if player.claimed then
+                    text ""
+
+                else
+                    p [ class "muted" ] [ a [ class "friend-watch", A.href "/account" ] [ text "Claim your name" ], text " to be on the leaderboard. The games you've already played count." ]
+
+            Nothing ->
+                text ""
+        ]
+
+
+{-| Your win percentage, beside your name on the account page.
+-}
+viewMyScore : Model -> Html Msg
+viewMyScore model =
+    case model.leaderboard of
+        Just (Ok board) ->
+            a [ class "my-score", A.href "/leaderboard", A.title "See the leaderboard" ]
+                (case board.you of
+                    Just s ->
+                        [ strong [ class "score-pct" ] [ text (winPercent s) ]
+                        , span [ class "muted small" ] [ text (wonOf s) ]
+                        ]
+
+                    Nothing ->
+                        [ strong [ class "score-pct" ] [ text "–" ]
+                        , span [ class "muted small" ] [ text "No games yet" ]
+                        ]
+                )
+
+        _ ->
+            text ""
+
+
+winPercent : Api.Score -> String
+winPercent s =
+    String.fromInt (round (100 * toFloat s.wins / toFloat (max 1 s.games))) ++ "%"
+
+
+wonOf : Api.Score -> String
+wonOf s =
+    "Won " ++ String.fromInt s.wins ++ " of " ++ String.fromInt s.games
+
+
+trophy : Html msg
+trophy =
+    Svg.svg [ SA.viewBox "0 0 24 24", SA.width "18", SA.height "18", SA.fill "none", SA.stroke "currentColor", SA.strokeWidth "2", SA.strokeLinecap "round", SA.strokeLinejoin "round" ]
+        [ Svg.path [ SA.d "M7 4h10v6a5 5 0 0 1-10 0zM7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3M12 15v4M8 20h8" ] [] ]
+
+
+
 -- ACCOUNT
 
 
@@ -4281,6 +4394,7 @@ viewAccount model =
                                     )
                                 ]
                             ]
+                        , viewMyScore model
                         ]
                     , if model.editingName then
                         Html.form [ class "inline-form", E.onSubmit SaveName ]

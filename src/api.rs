@@ -12,6 +12,7 @@ use crate::chess::Side;
 use crate::friends;
 use crate::game::{self, Game, TimeControl};
 use crate::hub::Action;
+use crate::leaderboard;
 use crate::limits::{self, Rule};
 use crate::players::{self, Player};
 use crate::store;
@@ -310,6 +311,10 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             Ok(json!({"ticket": piper.ticket(call, me, &ctx.player.name)}))
         }
         // Your friend link's secret.
+        "leaderboard" => {
+            let board = leaderboard::board(&app.db.read(), me, 100)?;
+            Ok(json!({"players": board.players, "you": board.you}))
+        }
         "friendCode" => {
             let code = friends::code(&app.db.write(), me)?;
             Ok(json!({"code": code}))

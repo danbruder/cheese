@@ -34,6 +34,9 @@ the embedded Elm app. Deployed on litehouse.
   connection, the home page still offers the computer: the rules, engine
   and coach are the same Rust code built to WebAssembly (`local/`), and
   those games are saved in the browser ("On this device").
+- **Leaderboard.** `/leaderboard` ranks claimed names by the percentage of
+  their finished games they won. Games against the computer and aborted
+  games don't count; draws count as played. Your own is on your account page.
 - **Video calls.** The camera by your opponent's name calls them: a bubble
   beside the board, a strip above it on a phone, or half or all of the
   screen. [Piper](https://github.com/danbruder/piper) carries the call; the
