@@ -176,6 +176,9 @@
             var why = c.reason === "error" ? c.message || "The video call didn't connect. Try again." : c.reason === "replaced" ? "You joined the call somewhere else." : null;
             app.ports.callChanged.send({ id: null, error: why });
           });
+          // A call above the board: if the page was scrolled (you joined from
+          // the toast), it would cover the first ranks.
+          PiperCall.on("frame", function (f) { if (f.frame === "strip" || f.frame === "split") scrollTo({ top: 0, behavior: "smooth" }); });
           // Reloaded mid-call: straight back in.
           var before = PiperCall.interrupted;
           if (before) openCall(before.id, before.mode);
