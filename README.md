@@ -78,7 +78,7 @@ deploy, except mid-game.
 | --- | --- |
 | `DATABASE_PATH` | Defaults to `/data/app.db` in the image |
 | `PORT` | 8080 |
-| `PIPER_URL`, `PIPER_KEY` | Where Piper is, and our key there (its `APP_CHEESE`). Without both there are no video calls |
+| `PIPER_URL`, `PIPER_KEY` | Where Piper is, and our key there (its `EMBED_CHEESE`). Without both there are no video calls |
 | `INSECURE_COOKIES` | Set to drop `Secure` from the cookie when serving plain http |
 
 Piece sets live in `static/pieces/<set>/` (copied from lichess, which lists

@@ -8,7 +8,7 @@ use hmac::{Hmac, Mac};
 use serde_json::json;
 use sha2::Sha256;
 
-/// What Piper calls us: its setting for us is `APP_CHEESE`.
+/// What Piper calls us: its setting for us is `EMBED_CHEESE`.
 const APP: &str = "cheese";
 /// Tickets are used at once.
 const TTL_SECS: i64 = 60;
