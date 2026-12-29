@@ -75,6 +75,16 @@ port localGames : (D.Value -> msg) -> Sub msg
 port netStatus : (Bool -> msg) -> Sub msg
 
 
+{-| Open the video call with this id (static/index.html hands it to Piper).
+-}
+port callOpen : String -> Cmd msg
+
+
+{-| The call this page is in: `{ id, error }`, both nullable.
+-}
+port callChanged : (D.Value -> msg) -> Sub msg
+
+
 main : Program Flags Model Msg
 main =
     Browser.application
@@ -92,7 +102,7 @@ main =
 
 
 type alias Flags =
-    { origin : String, pieces : String, online : Bool, coachHelp : Bool }
+    { origin : String, pieces : String, online : Bool, coachHelp : Bool, calls : Bool }
 
 
 type Route
@@ -134,10 +144,17 @@ type alias Model =
     , creatingBot : Maybe Int
     , localGames : List Api.Summary
     , online : Bool
+
+    -- Whether there are video calls here, and the one this page is in.
+    , calls : Bool
+    , call : Maybe String
     , play : Maybe PlayState
     , account : AccountForm
     , toast : Maybe ( Int, String )
     , toastSeq : Int
+
+    -- The toast that's your opponent calling, and their call: tap to join.
+    , ringing : Maybe ( Int, String )
     }
 
 
@@ -254,11 +271,14 @@ init flags url key =
             , creatingBot = Nothing
             , localGames = []
             , online = flags.online
+            , calls = flags.calls
+            , call = Nothing
             , coachHelp = flags.coachHelp
             , play = Nothing
             , account = emptyAccount
             , toast = Nothing
             , toastSeq = 0
+            , ringing = Nothing
             }
 
         ( m, cmd ) =
@@ -374,6 +394,8 @@ type Msg
     | SignOut
     | SignedOut (Result String Api.Player)
     | DismissToast Int
+    | StartCall String
+    | CallChanged D.Value
     | ChatInput String
     | SendChat
 
@@ -578,6 +600,39 @@ update msg model =
 
                 Nothing ->
                     ( model, Cmd.none )
+
+        StartCall id ->
+            ( { model | toast = Nothing, ringing = Nothing }, callOpen id )
+
+        CallChanged v ->
+            let
+                now =
+                    D.decodeValue (D.field "id" D.string) v |> Result.toMaybe
+
+                ended =
+                    model.call /= Nothing && now == Nothing && Maybe.andThen (.game >> Maybe.andThen .call >> Maybe.map .id) model.play == model.call
+
+                next =
+                    { model | call = now }
+
+                ( told, tell ) =
+                    case D.decodeValue (D.field "error" D.string) v of
+                        Ok why ->
+                            toast why next
+
+                        Err _ ->
+                            ( next, Cmd.none )
+            in
+            ( told
+            , Cmd.batch
+                [ tell
+                , if ended then
+                    inCall False
+
+                  else
+                    tellCall next
+                ]
+            )
 
         WsStatus up ->
             ( mapPlay (\p -> { p | connected = up }) model, Cmd.none )
@@ -844,6 +899,20 @@ toast text model =
     )
 
 
+{-| A toast that joins the call. It stays a while: the button by their name
+may be scrolled away.
+-}
+ring : String -> String -> Model -> ( Model, Cmd Msg )
+ring text call model =
+    let
+        n =
+            model.toastSeq + 1
+    in
+    ( { model | toast = Just ( n, text ), toastSeq = n, ringing = Just ( n, call ) }
+    , Cmd.batch [ sound "call", Task.perform (\_ -> DismissToast n) (Process.sleep 12000) ]
+    )
+
+
 gameUrl : Model -> String
 gameUrl model =
     model.origin ++ "/g/" ++ (model.play |> Maybe.map .id |> Maybe.withDefault "")
@@ -876,6 +945,28 @@ withPlay model f =
 action : String -> Cmd Msg
 action kind =
     wsSend (JE.object [ ( "type", JE.string kind ) ])
+
+
+inCall : Bool -> Cmd Msg
+inCall on =
+    wsSend (JE.object [ ( "type", JE.string "call" ), ( "on", JE.bool on ) ])
+
+
+{-| Let the opponent know we're in the call, if the server doesn't have it:
+we just joined, the socket is new, or this is the rematch.
+-}
+tellCall : Model -> Cmd Msg
+tellCall model =
+    case model.play |> Maybe.andThen .game |> Maybe.andThen .call of
+        Just c ->
+            if model.call == Just c.id && not c.you then
+                inCall True
+
+            else
+                Cmd.none
+
+        Nothing ->
+            Cmd.none
 
 
 normalizeView : PlayState -> Maybe Int -> Maybe Int
@@ -1070,10 +1161,43 @@ receive g at p model =
 
             else
                 p2
+
         ( p4, hintCmd ) =
             autoHint model p3
+
+        calling =
+            model.calls
+                && (Maybe.andThen .call prev |> Maybe.map .them)
+                == Just False
+                && Maybe.map .them g.call
+                == Just True
+                && Maybe.map .id g.call
+                /= model.call
+
+        next =
+            { model | play = Just p4 }
+
+        ( rung, ringCmd ) =
+            case ( calling, g.call ) of
+                ( True, Just c ) ->
+                    ring (theirName g ++ " is on video") c.id next
+
+                _ ->
+                    ( next, Cmd.none )
     in
-    ( { model | play = Just p4 }, Cmd.batch [ moveSound, statusSound, chatSound, follow, hintCmd ] )
+    ( rung, Cmd.batch [ moveSound, statusSound, chatSound, follow, hintCmd, ringCmd, tellCall next ] )
+
+
+theirName : Game -> String
+theirName g =
+    (if g.you == Just "white" then
+        g.black
+
+     else
+        g.white
+    )
+        |> Maybe.map .name
+        |> Maybe.withDefault "Your opponent"
 
 
 {-| With the coach's help on, a coached game shows the hint and the best
@@ -1295,6 +1419,7 @@ subscriptions model =
         , wsStatus WsStatus
         , localGames GotLocalGames
         , netStatus NetStatus
+        , callChanged CallChanged
         , if ticking then
             Time.every 100 Tick
 
@@ -1446,7 +1571,12 @@ viewToast : Model -> Html Msg
 viewToast model =
     case model.toast of
         Just ( n, t ) ->
-            div [ class "toast", A.attribute "role" "status", E.onClick (DismissToast n) ] [ text t ]
+            case model.ringing |> Maybe.andThen (\( m, call ) -> if m == n then Just call else Nothing) of
+                Just call ->
+                    button [ class "toast toast-call", E.onClick (StartCall call) ] [ text t, span [ class "toast-join" ] [ text "Join" ] ]
+
+                Nothing ->
+                    div [ class "toast", A.attribute "role" "status", E.onClick (DismissToast n) ] [ text t ]
 
         Nothing ->
             text ""
@@ -2194,6 +2324,11 @@ playerBar model p g side caps =
                     [ span [ class "avatar avatar-empty" ] [ text "?" ]
                     , div [ class "player-text" ] [ div [ class "player-name muted" ] [ text "Open seat" ], div [ class "captured" ] [] ]
                     ]
+        , if you then
+            text ""
+
+          else
+            viewCallButton model g
         , case g.clock of
             Just c ->
                 let
@@ -2595,6 +2730,41 @@ viewPromotion set g to flipped =
                     )
             )
         ]
+
+
+{-| By your opponent's name: call them, or join them if they're waiting. The
+call has its own buttons once you're in it.
+-}
+viewCallButton : Model -> Game -> Html Msg
+viewCallButton model g =
+    case ( model.calls && g.you /= Nothing, g.call ) of
+        ( True, Just c ) ->
+            if model.call == Just c.id then
+                text ""
+
+            else
+                button
+                    [ classList [ ( "call-btn", True ), ( "ringing", c.them ) ]
+                    , E.onClick (StartCall c.id)
+                    , A.attribute "aria-label"
+                        (if c.them then
+                            "Join the video call with " ++ theirName g
+
+                         else
+                            "Video call " ++ theirName g
+                        )
+                    , A.title "Video call"
+                    ]
+                    [ span [ class "call-icon" ] []
+                    , if c.them then
+                        text "Join"
+
+                      else
+                        text ""
+                    ]
+
+        _ ->
+            text ""
 
 
 viewOverlay : Model -> PlayState -> Game -> Html Msg

@@ -22,6 +22,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap">
   <meta name="cheese-build" content="__BUILD__">
+  <meta name="piper" content="__PIPER__">
   <link rel="stylesheet" href="/assets/app.css?v=__BUILD__">
   <link rel="preload" as="image" href="/assets/pieces/classic/wP.svg">
   <script src="/assets/main.js?v=__BUILD__" defer></script>
@@ -35,7 +36,8 @@
       try { savedPieces = localStorage.getItem("cheese-pieces") || "classic"; } catch (e) {}
       var coachHelp = true;
       try { coachHelp = localStorage.getItem("cheese-coach-help") !== "off"; } catch (e) {}
-      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false, coachHelp: coachHelp } });
+      var PIPER = document.querySelector('meta[name="piper"]').content;
+      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false, coachHelp: coachHelp, calls: !!PIPER } });
       app.ports.saveCoachHelp.subscribe(function (on) {
         try { localStorage.setItem("cheese-coach-help", on ? "on" : "off"); } catch (e) {}
       });
@@ -144,6 +146,45 @@
         if (document.visibilityState === "visible" && wanted && !socket) { clearTimeout(timer); retry = 0; connect(); }
       });
 
+      // ---- Video calls, by Piper's embed.js: a bubble by the board, a strip
+      // above it on a phone, or half or all of the screen. Loaded on its
+      // own, so the game never waits for Piper.
+      function openCall(id, mode) {
+        if (!window.PiperCall) {
+          app.ports.callChanged.send({ id: null, error: "Can't reach the video call right now. Try again in a moment." });
+          loadPiper();
+          return;
+        }
+        PiperCall.open({
+          id: id,
+          mode: mode,
+          corner: "left", // the moves and the chat are on the right
+          keepClear: [".board-col", ".panel"],
+          ticket: function () {
+            return fetch("/rpc/callTicket", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: id }) })
+              .then(function (r) { return r.json().then(function (v) { if (!r.ok) throw new Error(v.error); return v.ticket; }); });
+          }
+        });
+      }
+      function loadPiper() {
+        var s = document.createElement("script");
+        s.src = PIPER + "/embed.js";
+        s.onerror = function () { s.remove(); };
+        s.onload = function () {
+          PiperCall.on("joined", function (c) { app.ports.callChanged.send({ id: c.id, error: null }); });
+          PiperCall.on("left", function (c) {
+            var why = c.reason === "error" ? c.message || "The video call didn't connect. Try again." : c.reason === "replaced" ? "You joined the call somewhere else." : null;
+            app.ports.callChanged.send({ id: null, error: why });
+          });
+          // Reloaded mid-call: straight back in.
+          var before = PiperCall.interrupted;
+          if (before) openCall(before.id, before.mode);
+        };
+        document.head.appendChild(s);
+      }
+      if (PIPER) loadPiper();
+      app.ports.callOpen.subscribe(function (id) { openCall(id, "bubble"); });
+
       // ---- Links.
       app.ports.copyText.subscribe(function (text) {
         if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {});
@@ -194,15 +235,17 @@
         else if (kind === "check") { knock(t, 380, 0.3, 0.06); tone(t + 0.03, 1320, 0.08, 0.22); }
         else if (kind === "start") { tone(t, 523, 0.08, 0.25); tone(t + 0.09, 784, 0.08, 0.35); }
         else if (kind === "chat") { tone(t, 880, 0.05, 0.12); tone(t + 0.08, 1175, 0.05, 0.18); }
+        else if (kind === "call") { [0, 0.18, 0.5, 0.68].forEach(function (d) { tone(t + d, 988, 0.07, 0.14); }); }
         else if (kind === "end") { tone(t, 659, 0.08, 0.3); tone(t + 0.12, 523, 0.08, 0.3); tone(t + 0.24, 392, 0.08, 0.5); }
       });
 
       // ---- New deploy? Reload. Game state lives on the server, so this is
-      // safe mid-game; a socket reopening after the restart checks at once.
+      // safe mid-game; a socket reopening after the restart checks at once. But
+      // not in a call, which would drop for a moment.
       var BUILD = document.querySelector('meta[name="cheese-build"]').content;
       var checking = false;
       function checkVersion() {
-        if (checking || BUILD === "dev") return;
+        if (checking || BUILD === "dev" || (window.PiperCall && PiperCall.current)) return;
         checking = true;
         fetch("/version", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.text() : null; })

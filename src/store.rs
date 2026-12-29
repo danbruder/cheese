@@ -17,8 +17,8 @@ impl Game {
         let ended = (self.status == Status::Over).then(|| now.clone());
         conn.execute(
             "INSERT INTO games (id, creator_id, white_id, black_id, base_ms, inc_ms, moves, status, result, reason,
-                                white_ms, black_ms, turn_started_ms, rematch_id, created_at, updated_at, ended_at, coach)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17)
+                                white_ms, black_ms, turn_started_ms, rematch_id, created_at, updated_at, ended_at, coach, call_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17, ?18)
              ON CONFLICT(id) DO UPDATE SET
                white_id = excluded.white_id, black_id = excluded.black_id, moves = excluded.moves,
                status = excluded.status, result = excluded.result, reason = excluded.reason,
@@ -44,6 +44,7 @@ impl Game {
                 now,
                 ended,
                 self.coach,
+                self.call_id,
             ],
         )?;
         Ok(())
@@ -53,7 +54,7 @@ impl Game {
         let row = conn
             .query_row(
                 "SELECT id, creator_id, white_id, black_id, base_ms, inc_ms, moves, status, result, reason,
-                        white_ms, black_ms, turn_started_ms, rematch_id, coach FROM games WHERE id = ?1",
+                        white_ms, black_ms, turn_started_ms, rematch_id, coach, call_id FROM games WHERE id = ?1",
                 [id],
                 |r| {
                     Ok((
@@ -61,12 +62,12 @@ impl Game {
                         (r.get::<_, Option<i64>>(4)?, r.get::<_, i64>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?),
                         (r.get::<_, Option<String>>(8)?, r.get::<_, Option<String>>(9)?),
                         (r.get::<_, Option<i64>>(10)?, r.get::<_, Option<i64>>(11)?, r.get::<_, Option<i64>>(12)?, r.get::<_, Option<String>>(13)?),
-                        r.get::<_, bool>(14)?,
+                        (r.get::<_, bool>(14)?, r.get::<_, Option<String>>(15)?),
                     ))
                 },
             )
             .optional()?;
-        let Some(((id, creator, white, black), (base, inc, moves, status), (result, reason), (wms, bms, started, rematch_id), coach)) = row else {
+        let Some(((id, creator, white, black), (base, inc, moves, status), (result, reason), (wms, bms, started, rematch_id), (coach, call_id))) = row else {
             return Ok(None);
         };
         let moves: Vec<String> = moves.split_whitespace().map(String::from).collect();
@@ -89,6 +90,7 @@ impl Game {
             black_ms: bms.unwrap_or(0),
             turn_started_ms: started,
             rematch_id,
+            call_id,
             pos: Position::replay(&moves)?,
             draw_offer: None,
             rematch_offer: None,

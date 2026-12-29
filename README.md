@@ -34,6 +34,11 @@ the embedded Elm app. Deployed on litehouse.
   connection, the home page still offers the computer: the rules, engine
   and coach are the same Rust code built to WebAssembly (`local/`), and
   those games are saved in the browser ("On this device").
+- **Video calls.** The camera by your opponent's name calls them: a bubble
+  beside the board, a strip above it on a phone, or half or all of the
+  screen. [Piper](https://github.com/danbruder/piper) carries the call; the
+  server only signs a ticket for each player (`src/piper.rs`). It carries on
+  through rematches. Not for spectators or games against the computer.
 - **Draws, resigning, aborting, rematches** are socket actions
   (`hub::Action`). A rematch swaps colours and both pages follow it.
 
@@ -73,6 +78,7 @@ deploy, except mid-game.
 | --- | --- |
 | `DATABASE_PATH` | Defaults to `/data/app.db` in the image |
 | `PORT` | 8080 |
+| `PIPER_URL`, `PIPER_KEY` | Where Piper is, and our key there (its `EMBED_CHEESE`). Without both there are no video calls |
 | `INSECURE_COOKIES` | Set to drop `Secure` from the cookie when serving plain http |
 
 Piece sets live in `static/pieces/<set>/` (copied from lichess, which lists
