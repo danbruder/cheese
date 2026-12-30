@@ -40,7 +40,7 @@ the embedded Elm app. Deployed on litehouse.
   those games are saved in the browser ("On this device").
 - **Leaderboard.** `/leaderboard` ranks claimed names by the percentage of
   their finished games they won. Games against the computer and aborted
-  games don't count; draws count as played. Your own is on your account page.
+  games don't count; nor do draws. Your own is on your account page.
 - **Video calls.** The camera by your opponent's name calls them: a bubble
   beside the board, a strip above it on a phone, or half or all of the
   screen. [Piper](https://github.com/danbruder/piper) carries the call; the

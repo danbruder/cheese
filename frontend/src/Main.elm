@@ -4603,7 +4603,7 @@ viewLeaderboard model =
                 , avatar s.name
                 , div [ class "friend-text" ]
                     [ strong [] [ text s.name ]
-                    , span [ class "muted small" ] [ text (wonOf s) ]
+                    , span [ class "muted small" ] [ text (wonLost s) ]
                     ]
                 , strong [ class "score-pct" ] [ text (winPercent s) ]
                 ]
@@ -4611,7 +4611,7 @@ viewLeaderboard model =
     div [ class "leaderboard rise" ]
         [ div []
             [ h1 [] [ text "Leaderboard" ]
-            , p [ class "muted" ] [ text "The share of games won against other people. Draws count as games played. Games against the computer don't count." ]
+            , p [ class "muted" ] [ text "Wins out of wins and losses against other people. Draws and games against the computer don't count." ]
             ]
         , case model.leaderboard of
             Nothing ->
@@ -4622,7 +4622,7 @@ viewLeaderboard model =
 
             Just (Ok board) ->
                 if List.isEmpty board.players then
-                    div [ class "games-empty" ] [ text "Nobody's on the board yet. Claim your name and finish a game with a friend to be the first." ]
+                    div [ class "games-empty" ] [ text "Nobody's on the board yet. Claim your name and win a game against a friend to be the first." ]
 
                 else
                     ol [ class "scores" ] (List.indexedMap row board.players)
@@ -4649,12 +4649,12 @@ viewMyScore model =
                 (case board.you of
                     Just s ->
                         [ strong [ class "score-pct" ] [ text (winPercent s) ]
-                        , span [ class "muted small" ] [ text (wonOf s) ]
+                        , span [ class "muted small" ] [ text (wonLost s) ]
                         ]
 
                     Nothing ->
                         [ strong [ class "score-pct" ] [ text "–" ]
-                        , span [ class "muted small" ] [ text "No games yet" ]
+                        , span [ class "muted small" ] [ text "No wins or losses" ]
                         ]
                 )
 
@@ -4667,9 +4667,9 @@ winPercent s =
     String.fromInt (round (100 * toFloat s.wins / toFloat (max 1 s.games))) ++ "%"
 
 
-wonOf : Api.Score -> String
-wonOf s =
-    "Won " ++ String.fromInt s.wins ++ " of " ++ String.fromInt s.games
+wonLost : Api.Score -> String
+wonLost s =
+    String.fromInt s.wins ++ " won, " ++ String.fromInt (s.games - s.wins) ++ " lost"
 
 
 trophy : Html msg

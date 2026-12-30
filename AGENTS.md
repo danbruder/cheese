@@ -25,8 +25,8 @@ Backend (`src/`):
   browser's localStorage and on the player (`setPrefs`; part of `player` in
   the JSON). The server's copy wins unless the browser has an unsent change;
   signing in takes the account's. `Main.elm`: `changePrefs`, `syncPrefs`.
-- `leaderboard.rs`: share of finished games against people each claimed
-  name has won (`/leaderboard`), and your own for the account page.
+- `leaderboard.rs`: each claimed name's wins out of wins and losses
+  against people (no draws) (`/leaderboard`), and your own for the account page.
 - `presence.rs`: who has a page open (`/live` socket, one per page), and the
   pulse that makes every live socket send a fresh `api::live_view`. Bump it
   when anything in that view changes.

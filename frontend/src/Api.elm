@@ -615,7 +615,7 @@ signOut =
 -- LEADERBOARD
 
 
-{-| Someone's finished games against other people, and how many they won.
+{-| Someone's games won or lost against other people (no draws), and how many they won.
 -}
 type alias Score =
     { id : Int
@@ -625,7 +625,7 @@ type alias Score =
     }
 
 
-{-| Claimed names, best first, and your own score once you've finished a game.
+{-| Claimed names, best first, and your own score once you've won or lost one.
 -}
 type alias Leaderboard =
     { players : List Score
