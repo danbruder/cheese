@@ -3077,7 +3077,7 @@ viewNewGame model =
                         (\( level, name, hint ) ->
                             button [ class "level-btn", E.onClick (CreateBot level), A.disabled (model.creating || (model.me == Nothing && not (offline model))), A.title ("Play " ++ name) ]
                                 [ span [ class "level-meter", A.attribute "aria-hidden" "true" ]
-                                    (List.range 1 3 |> List.map (\i -> span [ classList [ ( "on", i <= level ) ] ] []))
+                                    (List.range 0 3 |> List.map (\i -> span [ classList [ ( "on", i <= level ) ] ] []))
                                 , span [ class "level-name" ] [ text name ]
                                 , span [ class "level-hint" ] [ text hint ]
                                 ]
@@ -3240,7 +3240,7 @@ currentNote model =
 
 botLevels : List ( Int, String, String )
 botLevels =
-    [ ( 1, "Mild", "Easy" ), ( 2, "Sharp", "Medium" ), ( 3, "Extra sharp", "Hard" ) ]
+    [ ( 0, "Stinky", "Very easy" ), ( 1, "Mild", "Easy" ), ( 2, "Sharp", "Medium" ), ( 3, "Extra sharp", "Hard" ) ]
 
 
 gameSummary : Model -> String

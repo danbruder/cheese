@@ -944,7 +944,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   font-size: 0.78rem; font-weight: 600; color: var(--faint); letter-spacing: 0.04em;
 }
 .vs-label::before, .vs-label::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.level-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.level-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .level-btn {
   display: grid; justify-items: center; gap: 3px;
   padding: 11px 6px 10px;

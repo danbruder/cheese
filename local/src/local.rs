@@ -144,7 +144,7 @@ fn new_game(id: &str, level: u8, color: &str, coach: bool, name: &str) -> Saved 
     let mut s = Saved {
         id: id.into(),
         you: pick_side(color).name().into(),
-        level: level.clamp(1, 3),
+        level: level.min(3),
         coach,
         name: if name.trim().is_empty() { "You".into() } else { name.trim().into() },
         moves: vec![],

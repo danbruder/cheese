@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::util::{random_u32, Instant};
 
 /// The levels people can pick, easiest first: (level, name).
-pub const LEVELS: &[(u8, &str)] = &[(1, "Mild Cheddar"), (2, "Sharp Cheddar"), (3, "Extra Sharp")];
+pub const LEVELS: &[(u8, &str)] = &[(0, "Stinky Cheese"), (1, "Mild Cheddar"), (2, "Sharp Cheddar"), (3, "Extra Sharp")];
 
 pub fn level_name(level: u8) -> &'static str {
     LEVELS.iter().find(|(l, _)| *l == level).map(|(_, n)| *n).unwrap_or("Computer")
@@ -276,9 +276,25 @@ impl Search {
     }
 }
 
+/// Stinky's move, chosen with no thought at all: one time in four it grabs
+/// something if it can, wise or not, and otherwise it plays any legal move.
+fn stinky_move(board: &Board) -> Option<Move> {
+    // A pawn that gets there still becomes a queen; anything else looks broken.
+    let all: Vec<Move> = moves(board).into_iter().filter(|m| m.promotion.is_none_or(|p| p == Piece::Queen)).collect();
+    let grabs: Vec<Move> = all.iter().copied().filter(|&m| is_capture(board, m)).collect();
+    let from = if !grabs.is_empty() && random_u32().is_multiple_of(4) { &grabs } else { &all };
+    if from.is_empty() {
+        return None;
+    }
+    Some(from[random_u32() as usize % from.len()])
+}
+
 /// The computer's move at `level` for `board`, given the hashes of the
 /// positions so far (for repetitions). None if there are no legal moves.
 pub fn best_move(board: &Board, history: &[u64], level: u8) -> Option<Move> {
+    if level == 0 {
+        return stinky_move(board);
+    }
     let s = settings(level);
     let mut root = moves(board);
     if root.is_empty() {
@@ -410,6 +426,32 @@ mod tests {
         // Back-rank mate.
         assert_eq!(pick("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", 3), "a1a8");
         assert_eq!(pick("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", 1), "a1a8");
+    }
+
+    /// Mild, itself the next easiest, should all but always beat Stinky.
+    #[test]
+    fn stinky_is_terrible() {
+        let (mut wins, mut losses) = (0, 0);
+        for game in 0..20 {
+            let stinky = if game % 2 == 0 { Color::White } else { Color::Black };
+            let mut b = Board::default();
+            let mut seen = vec![b.hash()];
+            for _ in 0..300 {
+                if b.status() != GameStatus::Ongoing {
+                    break;
+                }
+                let level = if b.side_to_move() == stinky { 0 } else { 1 };
+                let mv = best_move(&b, &seen, level).unwrap();
+                assert!(b.is_legal(mv));
+                b.play(mv);
+                seen.push(b.hash());
+            }
+            if b.status() == GameStatus::Won {
+                if b.side_to_move() == stinky { wins += 1 } else { losses += 1 }
+            }
+        }
+        println!("Mild against Stinky: {wins} won, {losses} lost of 20");
+        assert!(losses == 0 && wins >= 10, "{wins} won, {losses} lost");
     }
 
     #[test]

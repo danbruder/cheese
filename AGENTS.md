@@ -41,7 +41,7 @@ Backend (`src/`):
   Piper (github.com/danbruder/piper, its `docs/embedding.md`) does the rest.
   The hub only knows who says they're in (`Action::Call`), so the other can
   be rung, and people watching can join while a player is in (`call_is_on`); a rematch keeps its game's `call_id`, so the call carries on.
-- `engine.rs`: the computer opponent (alpha-beta + piece-square tables, time-capped). Bots are `players` rows with `bot` = level; `hub::bot_turn` plays their moves, auto-declines or accepts draws, accepts rematches.
+- `engine.rs`: the computer opponent (alpha-beta + piece-square tables, time-capped; level 0, Stinky, just plays random moves). Bots are `players` rows with `bot` = level; `hub::bot_turn` plays their moves, auto-declines or accepts draws, accepts rematches.
 - `coach.rs`: coached games vs the computer. `review` scores every move
   from the position you moved from (`engine::analyse`, full window per
   root move) and writes a plain-words note (verdict, what it allows, what
