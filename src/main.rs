@@ -4,6 +4,7 @@
 
 mod api;
 mod app;
+mod boards;
 mod chat;
 mod chess;
 mod coach;
@@ -83,6 +84,7 @@ fn router(app: App) -> Router {
         .route("/apple-touch-icon.png", get(|h: HeaderMap| async move { serve("icon-180.png", &h) }))
         .route("/g/{id}", get(game_page))
         .route("/f/{code}", get(friend_page))
+        .route("/b/{id}", get(board_page))
         .route("/leaderboard", get(leaderboard_page))
         // At the root so it can keep every page offline.
         .route("/sw.js", get(|h: HeaderMap| async move { serve("sw.js", &h) }))
@@ -219,6 +221,14 @@ async fn ws(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap, 
         return StatusCode::FORBIDDEN.into_response();
     }
     let player = Ctx::peek(&app, &headers).map(|p| p.id);
+    if let Some(board) = id.strip_prefix(boards::PREFIX) {
+        let board = board.to_string();
+        return match boards::owner(&app.db.read(), &board) {
+            Ok(Some(_)) => upgrade.on_upgrade(move |socket| board_loop(app, board, player, socket)),
+            Ok(None) => StatusCode::NOT_FOUND.into_response(),
+            Err(e) => error_response(e),
+        };
+    }
     let room = match app.hub.room(&id) {
         Ok(Some(r)) => r,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -294,6 +304,71 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
         }
     }
     app.hub.disconnect(&room, player);
+}
+
+/// What an action that failed says to the person.
+fn problem(e: anyhow::Error) -> String {
+    if e.downcast_ref::<UserError>().is_some() {
+        return e.to_string();
+    }
+    tracing::error!(error = %format!("{e:#}"), "socket action failed");
+    "Something went wrong on our end.".to_string()
+}
+
+/// One socket per open free-form board, like a game's: `{"type":"board"}`
+/// snapshots out, `boards::Action` in.
+async fn board_loop(app: App, id: String, player: Option<i64>, socket: WebSocket) {
+    let room = match app.boards.arrive(&id, player) {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        Err(e) => {
+            problem(e);
+            return;
+        }
+    };
+    let (mut tx, mut rx) = socket.split();
+    let mut changes = room.tx.subscribe();
+    let state = || {
+        match app.boards.view(&room, player) {
+            Ok(v) => json!({"type": "board", "board": v}),
+            Err(e) => json!({"type": "error", "message": problem(e)}),
+        }
+        .to_string()
+    };
+    let every = std::time::Duration::from_secs(25);
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    let mut out = vec![Message::Text(state().into())];
+    'open: loop {
+        for m in out.drain(..) {
+            if tx.send(m).await.is_err() {
+                break 'open;
+            }
+        }
+        tokio::select! {
+            msg = rx.next() => {
+                let Some(Ok(msg)) = msg else { break };
+                let Message::Text(text) = msg else { continue };
+                let failed = match (player, serde_json::from_str::<boards::Action>(&text)) {
+                    (None, _) => Some("Reload the page first.".to_string()),
+                    (_, Err(_)) => Some("That didn't make sense to the server.".to_string()),
+                    (Some(p), Ok(action)) => app.boards.act(&room, p, action).err().map(problem),
+                };
+                if let Some(message) = failed {
+                    // Send the truth back too, so a refused edit snaps back.
+                    out.push(Message::Text(json!({"type": "error", "message": message}).to_string().into()));
+                    out.push(Message::Text(state().into()));
+                }
+            }
+            changed = changes.recv() => {
+                if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    break;
+                }
+                out.push(Message::Text(state().into()));
+            }
+            _ = ping.tick() => out.push(Message::Ping(Bytes::new())),
+        }
+    }
+    app.boards.leave(&room, player);
 }
 
 // ------------------------------------------------------------- frontend
@@ -474,6 +549,19 @@ async fn game_page(State(app): State<App>, Path(id): Path<String>, headers: Head
     }
 }
 
+/// A shared board previews as its owner's.
+async fn board_page(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let name = (|| {
+        let conn = app.db.read();
+        let owner = boards::owner(&conn, &id).ok()??;
+        Some(players::get(&conn, owner).ok()??.name)
+    })();
+    match name {
+        Some(name) => page(&app, &headers, &format!("{name}'s {} · Cheese", boards::NAME), "Watch the board live, and join the video call."),
+        None => page(&app, &headers, "Cheese · play chess with a friend", TAGLINE),
+    }
+}
+
 /// A friend link previews as an invitation from its owner.
 async fn friend_page(State(app): State<App>, Path(code): Path<String>, headers: HeaderMap) -> Response {
     let owner = friends::by_code(&app.db.read(), &code).ok().flatten();
@@ -649,6 +737,77 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let res = router(app).oneshot(Request::get("/version").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// A free-form board: its owner moves things, and someone with the link
+    /// watches and joins the call.
+    #[tokio::test]
+    async fn a_board_to_watch() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
+        let app = app();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(std::future::IntoFuture::into_future(axum::serve(listener, router(app.clone()))));
+        let (_, h, _) = send(&app, rpc_req("setName", json!({"name": "Ann"}), None)).await;
+        let ann = cookie_of(&h);
+        let (_, h, _) = send(&app, rpc_req("setName", json!({"name": "Bo"}), None)).await;
+        let bo = cookie_of(&h);
+        let (_, _, v) = send(&app, rpc_req("myBoard", json!({}), Some(&ann))).await;
+        let id = format!("b-{}", v["id"].as_str().unwrap());
+        let connect = |id: &str, cookie: &str| {
+            let mut req = format!("ws://{addr}/ws/{id}").into_client_request().unwrap();
+            req.headers_mut().insert("cookie", cookie.parse().unwrap());
+            async move { tokio_tungstenite::connect_async(req).await.map(|c| c.0) }
+        };
+        async fn until<S>(ws: &mut S, ok: impl Fn(&Value) -> bool) -> Value
+        where
+            S: futures_util::Stream<Item = Result<M, tokio_tungstenite::tungstenite::Error>> + Unpin,
+        {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let M::Text(t) = ws.next().await.expect("open").unwrap() {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if ok(&v) {
+                            return v;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("in time")
+        }
+        assert!(connect("b-nope", &ann).await.is_err());
+        let mut a = connect(&id, &ann).await.unwrap();
+        assert_eq!(until(&mut a, |_| true).await["board"]["mine"], true);
+        let mut b = connect(&id, &bo).await.unwrap();
+        let v = until(&mut b, |_| true).await;
+        assert_eq!((&v["board"]["mine"], &v["board"]["owner"]), (&json!(false), &json!("Ann")));
+        until(&mut a, |v| v["board"]["watchers"] == json!({"count": 1, "names": ["Bo"]})).await;
+
+        let knights = "n".repeat(64);
+        let set = json!({"type": "set", "board": knights, "last": [1, 2]}).to_string();
+        b.send(M::Text(set.clone().into())).await.unwrap();
+        until(&mut b, |v| v["type"] == "error").await;
+        assert_ne!(until(&mut b, |_| true).await["board"]["board"], knights.as_str());
+        a.send(M::Text(set.into())).await.unwrap();
+        assert_eq!(until(&mut b, |v| v["board"]["board"] == knights.as_str()).await["board"]["last"], json!([1, 2]));
+
+        let ticket = |c: &str| rpc_req("callTicket", json!({"id": id}), Some(c));
+        assert_eq!(send(&app, ticket(&bo)).await.0, StatusCode::BAD_REQUEST, "nobody to join yet");
+        assert_eq!(send(&app, ticket(&ann)).await.0, StatusCode::OK);
+        a.send(M::Text(r#"{"type":"call","on":true}"#.into())).await.unwrap();
+        until(&mut b, |v| v["board"]["call"] == json!({"id": id, "you": false, "them": true, "others": ["Ann"]})).await;
+        assert_eq!(send(&app, ticket(&bo)).await.0, StatusCode::OK);
+        drop(a);
+        until(&mut b, |v| v["board"]["ownerHere"] == false && v["board"]["call"]["them"] == false).await;
+        assert_eq!(send(&app, ticket(&bo)).await.0, StatusCode::BAD_REQUEST, "Ann's gone");
+
+        let (s, _, v) = send(&app, rpc_req("saveSetup", json!({"name": "Knights", "board": knights}), Some(&ann))).await;
+        assert_eq!((s, &v["setups"][0]["name"]), (StatusCode::OK, &json!("Knights")));
+        let (_, _, theirs) = send(&app, rpc_req("setups", json!({}), Some(&bo))).await;
+        assert_eq!(theirs["setups"], json!([]));
+        let (_, _, v) = send(&app, rpc_req("deleteSetup", json!({"id": v["setups"][0]["id"]}), Some(&ann))).await;
+        assert_eq!(v["setups"], json!([]));
     }
 
     /// Friends by link, seeing each other online, and starting a game.

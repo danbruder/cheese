@@ -47,6 +47,11 @@ the embedded Elm app. Deployed on litehouse.
   server only signs a ticket for each player (`src/piper.rs`). It carries on
   through rematches. People
   watching can join while a player is in it. Not for games against the computer.
+- **Cheese Board.** `/board` is your own free-form board, for teaching,
+  learning and what-ifs: no rules or turns, any piece anywhere, as many as
+  you like, with undo. Save setups by name and put them back later. Its link
+  (`/b/{id}`) lets others watch live, and join the video call while you're in
+  it; only you can move things.
 - **Draws, resigning, aborting, rematches** are socket actions
   (`hub::Action`). A rematch swaps colours and both pages follow it.
 

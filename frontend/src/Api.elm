@@ -1,5 +1,6 @@
 module Api exposing
-    ( Call
+    ( Board
+    , Call
     , ChatMessage
     , Clock
     , Friend
@@ -17,6 +18,7 @@ module Api exposing
     , Score
     , Seat
     , ServerMsg(..)
+    , Setup
     , Status(..)
     , Summary
     , acceptFriend
@@ -26,6 +28,10 @@ module Api exposing
     , addFriend
     , answerInvite
     , claim
+    , deleteSetup
+    , myBoard
+    , saveSetup
+    , setups
     , createGame
     , friendCode
     , friendLink
@@ -258,8 +264,37 @@ type alias Ranks =
     }
 
 
+{-| The free-form board. `board` is 64 characters like a game's; `rev` counts
+its changes. `mine` is whether you can move things. The call's `them` is the
+owner being in it.
+-}
+type alias Board =
+    { id : String
+    , owner : String
+    , ownerHere : Bool
+    , mine : Bool
+    , board : String
+    , last : Maybe ( Int, Int )
+    , rev : Int
+    , undo : Bool
+    , redo : Bool
+    , watchers : Watchers
+    , call : Maybe Call
+    }
+
+
+{-| A position saved by name.
+-}
+type alias Setup =
+    { id : Int
+    , name : String
+    , board : String
+    }
+
+
 type ServerMsg
     = State Game
+    | BoardState Board
     | Typing String
     | Problem String
 
@@ -411,10 +446,36 @@ gameDecoder =
         |> maybe "hint" hintDecoder
         |> maybe "ranks" ranksDecoder
         |> andMap (D.oneOf [ D.field "notes" (D.list noteDecoder), D.succeed [] ])
-        |> maybe "call" (D.map4 Call (D.field "id" D.string) (D.field "you" D.bool) (D.field "them" D.bool) (D.field "others" (D.list D.string)))
+        |> maybe "call" callDecoder
         |> maybe "friend" D.string
         |> maybe "invited" (D.map2 Tuple.pair (D.field "name" D.string) (D.field "declined" D.bool))
-        |> andMap (D.oneOf [ D.field "watchers" (D.map2 Watchers (D.field "count" D.int) (D.field "names" (D.list D.string))), D.succeed (Watchers 0 []) ])
+        |> andMap (D.oneOf [ D.field "watchers" watchersDecoder, D.succeed (Watchers 0 []) ])
+
+
+callDecoder : Decoder Call
+callDecoder =
+    D.map4 Call (D.field "id" D.string) (D.field "you" D.bool) (D.field "them" D.bool) (D.field "others" (D.list D.string))
+
+
+watchersDecoder : Decoder Watchers
+watchersDecoder =
+    D.map2 Watchers (D.field "count" D.int) (D.field "names" (D.list D.string))
+
+
+boardDecoder : Decoder Board
+boardDecoder =
+    D.succeed Board
+        |> field "id" D.string
+        |> field "owner" D.string
+        |> field "ownerHere" D.bool
+        |> field "mine" D.bool
+        |> field "board" D.string
+        |> maybe "last" (D.map2 Tuple.pair (D.index 0 D.int) (D.index 1 D.int))
+        |> field "rev" D.int
+        |> field "undo" D.bool
+        |> field "redo" D.bool
+        |> field "watchers" watchersDecoder
+        |> maybe "call" callDecoder
 
 
 sanUci : Decoder ( String, String )
@@ -468,6 +529,9 @@ serverMsgDecoder =
                 case t of
                     "state" ->
                         D.map State (D.field "game" gameDecoder)
+
+                    "board" ->
+                        D.map BoardState (D.field "board" boardDecoder)
 
                     "typing" ->
                         D.map Typing (D.field "side" D.string)
@@ -609,6 +673,39 @@ signIn name password =
 signOut : (Result String Player -> msg) -> Cmd msg
 signOut =
     rpc "signOut" (E.object []) playerField
+
+
+
+-- THE FREE-FORM BOARD
+
+
+{-| The id of your own board.
+-}
+myBoard : (Result String String -> msg) -> Cmd msg
+myBoard =
+    rpc "myBoard" (E.object []) (D.field "id" D.string)
+
+
+setupsField : Decoder (List Setup)
+setupsField =
+    D.field "setups" (D.list (D.map3 Setup (D.field "id" D.int) (D.field "name" D.string) (D.field "board" D.string)))
+
+
+setups : (Result String (List Setup) -> msg) -> Cmd msg
+setups =
+    rpc "setups" (E.object []) setupsField
+
+
+{-| Saves a position, over the one with the same name if there is one.
+-}
+saveSetup : String -> String -> (Result String (List Setup) -> msg) -> Cmd msg
+saveSetup name board =
+    rpc "saveSetup" (E.object [ ( "name", E.string name ), ( "board", E.string board ) ]) setupsField
+
+
+deleteSetup : Int -> (Result String (List Setup) -> msg) -> Cmd msg
+deleteSetup id =
+    rpc "deleteSetup" (E.object [ ( "id", E.int id ) ]) setupsField
 
 
 

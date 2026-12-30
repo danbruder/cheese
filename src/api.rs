@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::app::App;
+use crate::boards;
 use crate::chess::Side;
 use crate::friends;
 use crate::game::{self, Game, TimeControl};
@@ -143,6 +144,11 @@ struct FriendIn {
 }
 
 #[derive(Deserialize)]
+struct SetupId {
+    id: i64,
+}
+
+#[derive(Deserialize)]
 struct CodeIn {
     code: String,
 }
@@ -160,6 +166,12 @@ struct AnswerIn {
     /// The game.
     id: String,
     accept: bool,
+}
+
+#[derive(Deserialize)]
+struct SetupIn {
+    name: String,
+    board: String,
 }
 
 /// A game against the computer played offline, uploaded on return.
@@ -312,6 +324,13 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
         "callTicket" => {
             let b: CallIn = parse(body)?;
             let piper = app.piper.as_ref().ok_or_else(|| oops("Video calls aren't set up here."))?;
+            if let Some(board) = b.id.strip_prefix(boards::PREFIX) {
+                let owner = boards::owner(&app.db.read(), board)?.ok_or_else(|| oops("There's no such board."))?;
+                if owner != me && !app.boards.call_is_on(board, owner) {
+                    return Err(oops("Nobody's on video here right now."));
+                }
+                return Ok(json!({"ticket": piper.ticket(&b.id, me, &ctx.player.name)}));
+            }
             let game = Game::load(&app.db.read(), &b.id)?.ok_or_else(|| oops("There's no such game."))?;
             let call = game.call().ok_or_else(|| oops("This game has no video call."))?;
             if game.side_of(me).is_none() && !app.hub.call_is_on(call) {
@@ -319,11 +338,26 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             }
             Ok(json!({"ticket": piper.ticket(call, me, &ctx.player.name)}))
         }
-        // Your friend link's secret.
+        // Your own free-form board (its link stays the same).
+        "myBoard" => Ok(json!({"id": boards::mine(&app.db.write(), me)?})),
+        "setups" => Ok(json!({"setups": boards::setups(&app.db.read(), me)?})),
+        "saveSetup" => {
+            let b: SetupIn = parse(body)?;
+            let conn = app.db.write();
+            boards::save_setup(&conn, me, &b.name, &b.board)?;
+            Ok(json!({"setups": boards::setups(&conn, me)?}))
+        }
+        "deleteSetup" => {
+            let b: SetupId = parse(body)?;
+            let conn = app.db.write();
+            boards::delete_setup(&conn, me, b.id)?;
+            Ok(json!({"setups": boards::setups(&conn, me)?}))
+        }
         "leaderboard" => {
             let board = leaderboard::board(&app.db.read(), me, 100)?;
             Ok(json!({"players": board.players, "you": board.you}))
         }
+        // Your friend link's secret.
         "friendCode" => {
             let code = friends::code(&app.db.write(), me)?;
             Ok(json!({"code": code}))

@@ -95,6 +95,14 @@ port liveAs : Int -> Cmd msg
 port liveMessage : (D.Value -> msg) -> Sub msg
 
 
+{-| What the free-form board is called, everywhere in the app (the server's
+name for link previews is `boards::NAME`).
+-}
+boardName : String
+boardName =
+    "Cheese Board"
+
+
 main : Program Flags Model Msg
 main =
     Browser.application
@@ -121,6 +129,8 @@ type Route
     | Account
     | Leaderboard
     | FriendLink String
+    | MyBoard
+    | FreeBoard String
     | NotFound
 
 
@@ -133,6 +143,8 @@ route url =
             , P.map Account (P.s "account")
             , P.map Leaderboard (P.s "leaderboard")
             , P.map FriendLink (P.s "f" </> P.string)
+            , P.map MyBoard (P.s "board")
+            , P.map FreeBoard (P.s "b" </> P.string)
             ]
         )
         url
@@ -166,6 +178,7 @@ type alias Model =
     , calls : Bool
     , call : Maybe String
     , play : Maybe PlayState
+    , free : Maybe FreeState
     , account : AccountForm
     , leaderboard : Maybe (Result String Api.Leaderboard)
     , toast : Maybe ( Int, String )
@@ -276,6 +289,74 @@ newPlay id name =
     }
 
 
+{-| The free-form board page. `draft` is an edit the server hasn't confirmed,
+with its move's squares: it shows until a snapshot reaches `expect`.
+-}
+type alias FreeState =
+    { id : String
+    , board : Maybe Api.Board
+    , connected : Bool
+    , draft : Maybe ( String, Maybe ( Int, Int ) )
+    , expect : Int
+    , tool : Tool
+    , selected : Maybe Int
+    , drag : Maybe FreeDrag
+    , flip : Bool
+
+    -- The last change was a move to glide in, and how many of those there were.
+    , animate : Bool
+    , glides : Int
+    , copied : Bool
+    , setups : List Api.Setup
+    , setupName : String
+    , saving : Bool
+    , deleting : Maybe Int
+    }
+
+
+{-| What a tap on the board does: move what's there, add this piece, or
+remove what's there.
+-}
+type Tool
+    = Hand
+    | Put Char
+    | Erase
+
+
+{-| `from` is Nothing for a new piece. `again` is a press on what was already
+picked: without a drag, it lets go.
+-}
+type alias FreeDrag =
+    { piece : Char
+    , from : Maybe Int
+    , start : Point
+    , at : Point
+    , moved : Bool
+    , again : Bool
+    }
+
+
+newFree : String -> FreeState
+newFree id =
+    { id = id
+    , board = Nothing
+    , connected = False
+    , draft = Nothing
+    , expect = 0
+    , tool = Hand
+    , selected = Nothing
+    , drag = Nothing
+    , flip = False
+    , animate = False
+    , glides = 0
+    , copied = False
+    , setups = []
+    , setupName = ""
+    , saving = False
+    , deleting = Nothing
+    }
+
+
 emptyAccount : AccountForm
 emptyAccount =
     { mode = Claiming, name = "", password = "", busy = False, error = Nothing, done = Nothing }
@@ -312,6 +393,7 @@ init flags url key =
             , calls = flags.calls
             , call = Nothing
             , play = Nothing
+            , free = Nothing
             , account = emptyAccount
             , leaderboard = Nothing
             , toast = Nothing
@@ -341,15 +423,7 @@ enter : Route -> Model -> ( Model, Cmd Msg )
 enter r model =
     let
         closing =
-            case ( model.play, r ) of
-                ( Just p, Play id ) ->
-                    p.id /= id
-
-                ( Just _, _ ) ->
-                    True
-
-                _ ->
-                    False
+            model.play /= Nothing || model.free /= Nothing
 
         name =
             model.me |> Maybe.map (.player >> .name) |> Maybe.withDefault ""
@@ -360,12 +434,21 @@ enter r model =
                 ( { model | route = r }, Cmd.none )
 
             else
-                ( { model | route = r, play = Just (newPlay id name) }
+                ( { model | route = r, play = Just (newPlay id name), free = Nothing }
                 , Cmd.batch [ wsOpen id ]
                 )
 
+        FreeBoard id ->
+            if Maybe.map .id model.free == Just id then
+                ( { model | route = r }, Cmd.none )
+
+            else
+                ( { model | route = r, play = Nothing, free = Just (newFree id) }
+                , Cmd.batch [ wsOpen ("b-" ++ id), Api.setups GotSetups ]
+                )
+
         _ ->
-            ( { model | route = r, play = Nothing, account = { emptyAccount | name = name }, friendLink = Nothing, adding = False, removing = Nothing }
+            ( { model | route = r, play = Nothing, free = Nothing, account = { emptyAccount | name = name }, friendLink = Nothing, adding = False, removing = Nothing }
             , Cmd.batch
                 [ case r of
                     FriendLink code ->
@@ -376,6 +459,9 @@ enter r model =
 
                     Account ->
                         Api.leaderboard GotLeaderboard
+
+                    MyBoard ->
+                        Api.myBoard GotMyBoard
 
                     _ ->
                         Cmd.none
@@ -483,6 +569,22 @@ type Msg
     | InviteMade (Result String String)
     | AnswerInvite String Bool
     | InviteAnswered Bool (Result String String)
+    | GotMyBoard (Result String String)
+    | FreeDown Point
+    | FreeTray Char Point
+    | FreeMove Point
+    | FreeUp Point
+    | FreeCancel
+    | PickTool Tool
+    | SetBoard String
+    | CopyBoardLink
+    | UncopyBoardLink
+    | SetupName String
+    | SaveSetup
+    | SetupSaved (Result String (List Api.Setup))
+    | DeleteSetup Int
+    | KeepSetup
+    | GotSetups (Result String (List Api.Setup))
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -682,6 +784,9 @@ update msg model =
                 Ok (Api.State g) ->
                     ( model, Task.perform (GotGame g) Time.now )
 
+                Ok (Api.BoardState b) ->
+                    receiveBoard b model
+
                 Ok (Api.Typing _) ->
                     ( mapPlay (\p -> { p | typingUntil = model.now + 3500 }) model, Task.perform Tick Time.now )
 
@@ -689,6 +794,7 @@ update msg model =
                     let
                         cleared =
                             mapPlay (\s -> { s | optimistic = Nothing, sent = Nothing, joining = False }) model
+                                |> mapFree dropDraft
                     in
                     toast p cleared
 
@@ -716,7 +822,7 @@ update msg model =
                     D.decodeValue (D.field "id" D.string) v |> Result.toMaybe
 
                 ended =
-                    model.call /= Nothing && now == Nothing && Maybe.andThen (.game >> Maybe.andThen .call >> Maybe.map .id) model.play == model.call
+                    model.call /= Nothing && now == Nothing && Maybe.map .id (pageCall model) == model.call
 
                 next =
                     { model | call = now }
@@ -741,7 +847,11 @@ update msg model =
             )
 
         WsStatus up ->
-            ( mapPlay (\p -> { p | connected = up }) model, Cmd.none )
+            ( mapPlay (\p -> { p | connected = up }) model
+                -- What was on its way is lost: the next snapshot has the truth.
+                |> mapFree (\f -> dropDraft { f | connected = up })
+            , Cmd.none
+            )
 
         PointerDown pt ->
             withPlay model (pointerDown pt)
@@ -803,7 +913,7 @@ update msg model =
             ( { model | piecesOpen = not model.piecesOpen }, Cmd.none )
 
         Flip ->
-            ( mapPlay (\p -> { p | flip = not p.flip }) model, Cmd.none )
+            ( mapPlay (\p -> { p | flip = not p.flip }) model |> mapFree (\f -> { f | flip = not f.flip }), Cmd.none )
 
         ViewPly ply ->
             ( mapPlay (\p -> { p | viewing = normalizeView p ply, selected = Nothing, animate = False }) model, Cmd.none )
@@ -830,10 +940,25 @@ update msg model =
                         ( { model | piecesOpen = False }, Cmd.none )
 
                     else
-                        ( mapPlay (\p -> { p | selected = Nothing, promotion = Nothing, confirmResign = False }) model, Cmd.none )
+                        ( mapPlay (\p -> { p | selected = Nothing, promotion = Nothing, confirmResign = False }) model
+                            |> mapFree (\f -> { f | selected = Nothing, tool = Hand, drag = Nothing })
+                        , Cmd.none
+                        )
 
                 "f" ->
-                    ( mapPlay (\p -> { p | flip = not p.flip }) model, Cmd.none )
+                    update Flip model
+
+                "Delete" ->
+                    withBoard model removeSelected
+
+                "Backspace" ->
+                    withBoard model removeSelected
+
+                "undo" ->
+                    withBoard model (\f _ -> ( f, action "undo" ))
+
+                "redo" ->
+                    withBoard model (\f _ -> ( f, action "redo" ))
 
                 _ ->
                     ( model, Cmd.none )
@@ -1132,6 +1257,90 @@ update msg model =
         InviteAnswered _ (Err e) ->
             toast e model
 
+        GotMyBoard (Ok id) ->
+            ( model
+            , if model.route == MyBoard then
+                Nav.replaceUrl model.key ("/b/" ++ id)
+
+              else
+                Cmd.none
+            )
+
+        GotMyBoard (Err e) ->
+            toast e model
+
+        FreeDown pt ->
+            withBoard model (freeDown pt)
+
+        FreeTray c pt ->
+            withBoard model
+                (\f _ ->
+                    ( { f | tool = Put c, selected = Nothing, drag = Just (FreeDrag c Nothing pt pt False (f.tool == Put c)) }, Cmd.none )
+                )
+
+        FreeMove pt ->
+            ( mapFree
+                (\f ->
+                    { f
+                        | drag =
+                            f.drag
+                                |> Maybe.map
+                                    (\d -> { d | at = pt, moved = d.moved || abs (pt.x - d.start.x) + abs (pt.y - d.start.y) > 0.03 })
+                    }
+                )
+                model
+            , Cmd.none
+            )
+
+        FreeUp pt ->
+            withBoard model (freeUp pt)
+
+        FreeCancel ->
+            ( mapFree (\f -> { f | drag = Nothing }) model, Cmd.none )
+
+        PickTool t ->
+            ( mapFree (\f -> { f | tool = t, selected = Nothing }) model, Cmd.none )
+
+        SetBoard board ->
+            withBoard model (\f b -> edit board Nothing False { f | selected = Nothing } b)
+
+        CopyBoardLink ->
+            ( mapFree (\f -> { f | copied = True }) model
+            , Cmd.batch [ copyText (model.origin ++ "/b/" ++ (model.free |> Maybe.map .id |> Maybe.withDefault "")), Task.perform (\_ -> UncopyBoardLink) (Process.sleep 1800) ]
+            )
+
+        UncopyBoardLink ->
+            ( mapFree (\f -> { f | copied = False }) model, Cmd.none )
+
+        SetupName s ->
+            ( mapFree (\f -> { f | setupName = s }) model, Cmd.none )
+
+        SaveSetup ->
+            withBoard model
+                (\f b -> ( { f | saving = True }, Api.saveSetup f.setupName (freeShown f b) SetupSaved ))
+
+        SetupSaved (Ok all) ->
+            toast "Saved" (mapFree (\f -> { f | setups = all, setupName = "", saving = False }) model)
+
+        SetupSaved (Err e) ->
+            toast e (mapFree (\f -> { f | saving = False }) model)
+
+        DeleteSetup id ->
+            if Maybe.andThen .deleting model.free == Just id then
+                ( mapFree (\f -> { f | deleting = Nothing }) model, Api.deleteSetup id GotSetups )
+
+            else
+                ( mapFree (\f -> { f | deleting = Just id }) model, Cmd.none )
+
+        KeepSetup ->
+            ( mapFree (\f -> { f | deleting = Nothing }) model, Cmd.none )
+
+        GotSetups (Ok all) ->
+            ( mapFree (\f -> { f | setups = all }) model, Cmd.none )
+
+        GotSetups (Err e) ->
+            toast e model
+
         DismissToast n ->
             if Maybe.map Tuple.first model.toast == Just n then
                 ( { model | toast = Nothing }, Cmd.none )
@@ -1376,12 +1585,24 @@ inCall on =
     wsSend (JE.object [ ( "type", JE.string "call" ), ( "on", JE.bool on ) ])
 
 
+{-| The call that goes with this page: the game's, or the board's.
+-}
+pageCall : Model -> Maybe Api.Call
+pageCall model =
+    case model.free of
+        Just f ->
+            f.board |> Maybe.andThen .call
+
+        Nothing ->
+            model.play |> Maybe.andThen .game |> Maybe.andThen .call
+
+
 {-| Let the opponent know we're in the call, if the server doesn't have it:
 we just joined, the socket is new, or this is the rematch.
 -}
 tellCall : Model -> Cmd Msg
 tellCall model =
-    case model.play |> Maybe.andThen .game |> Maybe.andThen .call of
+    case pageCall model of
         Just c ->
             if model.call == Just c.id && not c.you then
                 inCall True
@@ -1827,6 +2048,292 @@ sendMove uci dropped p g =
 
 
 
+-- THE FREE-FORM BOARD
+
+
+mapFree : (FreeState -> FreeState) -> Model -> Model
+mapFree f model =
+    { model | free = Maybe.map f model.free }
+
+
+{-| For its owner only: nobody else changes anything.
+-}
+withBoard : Model -> (FreeState -> Api.Board -> ( FreeState, Cmd Msg )) -> ( Model, Cmd Msg )
+withBoard model f =
+    case ( model.free, model.free |> Maybe.andThen .board ) of
+        ( Just free, Just b ) ->
+            if b.mine then
+                f free b |> Tuple.mapFirst (\next -> { model | free = Just next })
+
+            else
+                ( model, Cmd.none )
+
+        _ ->
+            ( model, Cmd.none )
+
+
+dropDraft : FreeState -> FreeState
+dropDraft f =
+    { f | draft = Nothing, expect = 0 }
+
+
+freeShown : FreeState -> Api.Board -> String
+freeShown f b =
+    f.draft |> Maybe.map Tuple.first |> Maybe.withDefault b.board
+
+
+freeLast : FreeState -> Api.Board -> Maybe ( Int, Int )
+freeLast f b =
+    f.draft |> Maybe.map Tuple.second |> Maybe.withDefault b.last
+
+
+pieceCount : String -> Int
+pieceCount =
+    String.filter Char.isAlpha >> String.length
+
+
+changeSound : String -> String -> Cmd Msg
+changeSound before after =
+    sound
+        (if pieceCount after < pieceCount before then
+            "capture"
+
+         else
+            "move"
+        )
+
+
+{-| Changes the board: shows it at once and tells the server.
+-}
+edit : String -> Maybe ( Int, Int ) -> Bool -> FreeState -> Api.Board -> ( FreeState, Cmd Msg )
+edit board last glide f b =
+    if board == freeShown f b then
+        ( f, Cmd.none )
+
+    else
+        ( { f
+            | draft = Just ( board, last )
+            , expect = max f.expect b.rev + 1
+            , animate = glide
+            , glides = f.glides + 1
+          }
+        , Cmd.batch
+            [ wsSend
+                (JE.object
+                    [ ( "type", JE.string "set" )
+                    , ( "board", JE.string board )
+                    , ( "last", last |> Maybe.map (\( from, to ) -> JE.list JE.int [ from, to ]) |> Maybe.withDefault JE.null )
+                    ]
+                )
+            , changeSound (freeShown f b) board
+            ]
+        )
+
+
+removeSelected : FreeState -> Api.Board -> ( FreeState, Cmd Msg )
+removeSelected f b =
+    case f.selected of
+        Just sq ->
+            edit (Chess.setAt sq '.' (freeShown f b)) Nothing False { f | selected = Nothing } b
+
+        Nothing ->
+            ( f, Cmd.none )
+
+
+freeDown : Point -> FreeState -> Api.Board -> ( FreeState, Cmd Msg )
+freeDown pt f b =
+    let
+        board =
+            freeShown f b
+    in
+    case toSquare f.flip pt of
+        Nothing ->
+            ( f, Cmd.none )
+
+        Just sq ->
+            let
+                here =
+                    Chess.pieceAt board sq
+
+                pick c =
+                    ( { f | selected = Just sq, drag = Just (FreeDrag c (Just sq) pt pt False (f.selected == Just sq)) }, Cmd.none )
+            in
+            case f.tool of
+                Put c ->
+                    edit
+                        (Chess.setAt sq
+                            (if here == Just c then
+                                '.'
+
+                             else
+                                c
+                            )
+                            board
+                        )
+                        Nothing
+                        False
+                        f
+                        b
+
+                Erase ->
+                    edit (Chess.setAt sq '.' board) Nothing False f b
+
+                Hand ->
+                    case ( f.selected |> Maybe.andThen (\from -> Chess.pieceAt board from |> Maybe.map (Tuple.pair from)), here ) of
+                        ( Just ( from, mover ), Just c ) ->
+                            if from == sq || Chess.pieceColor mover == Chess.pieceColor c then
+                                pick c
+
+                            else
+                                edit (Chess.relocate from sq board) (Just ( from, sq )) True { f | selected = Nothing } b
+
+                        ( Just ( from, _ ), Nothing ) ->
+                            edit (Chess.relocate from sq board) (Just ( from, sq )) True { f | selected = Nothing } b
+
+                        ( Nothing, Just c ) ->
+                            pick c
+
+                        ( Nothing, Nothing ) ->
+                            ( { f | selected = Nothing }, Cmd.none )
+
+
+{-| Letting go: a drag puts the piece down where it is, and off the board
+removes it.
+-}
+freeUp : Point -> FreeState -> Api.Board -> ( FreeState, Cmd Msg )
+freeUp pt f b =
+    let
+        board =
+            freeShown f b
+
+        released =
+            { f | drag = Nothing }
+    in
+    case f.drag of
+        Nothing ->
+            ( f, Cmd.none )
+
+        Just d ->
+            case ( d.moved, d.from, toSquare f.flip pt ) of
+                ( False, Nothing, _ ) ->
+                    ( if d.again then
+                        { released | tool = Hand }
+
+                      else
+                        released
+                    , Cmd.none
+                    )
+
+                ( False, Just _, _ ) ->
+                    ( if d.again then
+                        { released | selected = Nothing }
+
+                      else
+                        released
+                    , Cmd.none
+                    )
+
+                ( True, Nothing, Just sq ) ->
+                    edit (Chess.setAt sq d.piece board) Nothing False { released | tool = Hand } b
+
+                ( True, Nothing, Nothing ) ->
+                    ( { released | tool = Hand }, Cmd.none )
+
+                ( True, Just from, Just sq ) ->
+                    if sq == from then
+                        ( { released | selected = Nothing }, Cmd.none )
+
+                    else
+                        edit (Chess.relocate from sq board) (Just ( from, sq )) False { released | selected = Nothing } b
+
+                ( True, Just from, Nothing ) ->
+                    edit (Chess.setAt from '.' board) Nothing False { released | selected = Nothing } b
+
+
+{-| A snapshot of the board: glide in a move someone else made, and ring when
+its owner starts a call.
+-}
+receiveBoard : Api.Board -> Model -> ( Model, Cmd Msg )
+receiveBoard b model =
+    case model.free of
+        Nothing ->
+            ( model, Cmd.none )
+
+        Just f ->
+            if f.id /= b.id then
+                ( model, Cmd.none )
+
+            else
+                let
+                    before =
+                        f.board |> Maybe.map (freeShown f)
+
+                    caughtUp =
+                        if b.rev >= f.expect then
+                            dropDraft { f | board = Just b }
+
+                        else
+                            { f | board = Just b }
+
+                    after =
+                        freeShown caughtUp b
+
+                    changed =
+                        before /= Nothing && before /= Just after
+
+                    glide =
+                        Maybe.map2 (\( from, to ) old -> Chess.relocate from to old == after) (freeLast caughtUp b) before
+                            |> Maybe.withDefault False
+
+                    next =
+                        { model
+                            | free =
+                                Just
+                                    (if changed then
+                                        { caughtUp
+                                            | animate = glide
+                                            , glides = f.glides + 1
+
+                                            -- What was picked up may be gone.
+                                            , selected = f.selected |> Maybe.andThen (\sq -> Chess.pieceAt after sq |> Maybe.map (\_ -> sq))
+                                        }
+
+                                     else
+                                        caughtUp
+                                    )
+                        }
+
+                    ringing =
+                        model.calls
+                            && (f.board |> Maybe.andThen .call |> Maybe.map .them)
+                            == Just False
+                            && Maybe.map .them b.call
+                            == Just True
+                            && Maybe.map .id b.call
+                            /= model.call
+
+                    ( rung, ringCmd ) =
+                        case ( ringing, b.call ) of
+                            ( True, Just c ) ->
+                                ring (b.owner ++ " is on video") c.id next
+
+                            _ ->
+                                ( next, Cmd.none )
+                in
+                ( rung
+                , Cmd.batch
+                    [ ringCmd
+                    , tellCall next
+                    , if changed then
+                        changeSound (Maybe.withDefault "" before) after
+
+                      else
+                        Cmd.none
+                    ]
+                )
+
+
+
 -- SUBSCRIPTIONS
 
 
@@ -1860,18 +2367,41 @@ subscriptions model =
 
           else
             Time.every 2000 Tick
-        , case model.play of
-            Just _ ->
-                Browser.Events.onKeyDown (D.map KeyDown keyIfNotTyping)
+        , if model.play /= Nothing || model.free /= Nothing then
+            Browser.Events.onKeyDown (D.map KeyDown keyIfNotTyping)
 
-            Nothing ->
-                Sub.none
+          else
+            Sub.none
         ]
+
+
+{-| The key, with Ctrl or Cmd and Z as "undo" and (Shift too) "redo".
+-}
+shortcut : D.Decoder String
+shortcut =
+    D.map3
+        (\key command shift ->
+            if command && String.toLower key == "z" then
+                if shift then
+                    "redo"
+
+                else
+                    "undo"
+
+            else if command then
+                ""
+
+            else
+                key
+        )
+        (D.field "key" D.string)
+        (D.map2 (||) (D.field "ctrlKey" D.bool) (D.field "metaKey" D.bool))
+        (D.field "shiftKey" D.bool)
 
 
 keyIfNotTyping : D.Decoder String
 keyIfNotTyping =
-    D.map2 Tuple.pair (D.field "key" D.string) (D.at [ "target", "tagName" ] D.string)
+    D.map2 Tuple.pair shortcut (D.at [ "target", "tagName" ] D.string)
         |> D.andThen
             (\( k, tag ) ->
                 if tag == "INPUT" || tag == "TEXTAREA" then
@@ -1902,6 +2432,9 @@ view model =
             ( _, Leaderboard ) ->
                 "Leaderboard · Cheese"
 
+            ( _, FreeBoard _ ) ->
+                (model.free |> Maybe.andThen .board |> Maybe.map freeTitle |> Maybe.withDefault boardName) ++ " · Cheese"
+
             _ ->
                 "Cheese · play chess with a friend"
     , body =
@@ -1928,6 +2461,25 @@ view model =
 
                     FriendLink code ->
                         viewFriendLink model code
+
+                    MyBoard ->
+                        if offline model then
+                            section [ class "empty-page rise" ]
+                                [ h1 [] [ text boardName ]
+                                , p [] [ text "The board needs a connection. It'll be here when you're back online." ]
+                                , a [ class "btn btn-primary", A.href "/" ] [ text "Go home" ]
+                                ]
+
+                        else
+                            viewBoardLoading
+
+                    FreeBoard _ ->
+                        case model.free of
+                            Just f ->
+                                viewFree model f
+
+                            Nothing ->
+                                text ""
 
                     NotFound ->
                         viewNotFound
@@ -1988,6 +2540,8 @@ topbar model =
 
                       else
                         a [ class "save-link", A.href "/account" ] [ text "Claim your name" ]
+                    , a [ classList [ ( "board-link", True ), ( "on", Maybe.andThen .board model.free |> Maybe.map .mine |> Maybe.withDefault False ) ], A.href "/board", A.attribute "aria-label" boardName ]
+                        [ span [ class "grid-icon" ] [], span [] [ text boardName ] ]
                     , a [ classList [ ( "board-link", True ), ( "on", model.route == Leaderboard ) ], A.href "/leaderboard", A.attribute "aria-label" "Leaderboard" ]
                         [ trophy, span [] [ text "Leaderboard" ] ]
                     , a [ class "me-chip", A.href "/account", A.title "Your account" ]
@@ -2118,6 +2672,7 @@ viewHome model =
                     ]
             , viewNewGame model
             ]
+        , viewBoardCard model
         , viewFriends model
         , viewGames model
         ]
@@ -2908,6 +3463,13 @@ pencil =
 -- PLAY
 
 
+viewBoardLoading : Html msg
+viewBoardLoading =
+    div [ class "play loading" ]
+        [ div [ class "board-col" ] [ div [ class "board-frame" ] [ div [ class "board skeleton-board" ] [] ] ]
+        ]
+
+
 viewPlay : Model -> PlayState -> Html Msg
 viewPlay model rawPlay =
     let
@@ -2916,9 +3478,7 @@ viewPlay model rawPlay =
     in
     case p.game of
         Nothing ->
-            div [ class "play loading" ]
-                [ div [ class "board-col" ] [ div [ class "board-frame" ] [ div [ class "board skeleton-board" ] [] ] ]
-                ]
+            viewBoardLoading
 
         Just g ->
             let
@@ -3145,6 +3705,45 @@ playerBar model p g side caps =
         ]
 
 
+{-| The 64 squares and their coordinates, each with the classes it's given.
+-}
+viewSquares : Bool -> (Int -> List ( String, Bool )) -> List (Html msg)
+viewSquares flipped classes =
+    List.range 0 63
+        |> List.map
+            (\i ->
+                let
+                    row =
+                        i // 8
+
+                    col =
+                        modBy 8 i
+
+                    sq =
+                        if flipped then
+                            row * 8 + (7 - col)
+
+                        else
+                            (7 - row) * 8 + col
+
+                    light =
+                        modBy 2 (Chess.fileOf sq + Chess.rankOf sq) == 1
+                in
+                div [ classList (( "sq", True ) :: ( "light", light ) :: classes sq) ]
+                    [ if col == 0 then
+                        span [ class "coord rank" ] [ text (String.fromInt (Chess.rankOf sq + 1)) ]
+
+                      else
+                        text ""
+                    , if row == 7 then
+                        span [ class "coord file" ] [ text (String.fromChar (Char.fromCode (97 + Chess.fileOf sq))) ]
+
+                      else
+                        text ""
+                    ]
+            )
+
+
 viewBoard : String -> PlayState -> Game -> String -> Bool -> Html Msg
 viewBoard set p g board flipped =
     let
@@ -3263,66 +3862,33 @@ viewBoard set p g board flipped =
                     )
 
         squareLayer =
-            List.range 0 63
-                |> List.map
-                    (\i ->
-                        let
-                            row =
-                                i // 8
+            viewSquares flipped
+                (\sq ->
+                    let
+                        isLast =
+                            case lastMove of
+                                Just ( a, b ) ->
+                                    sq == a || sq == b
 
-                            col =
-                                modBy 8 i
+                                Nothing ->
+                                    False
 
-                            sq =
-                                if flipped then
-                                    row * 8 + (7 - col)
+                        occupied =
+                            Chess.pieceAt board sq /= Nothing
 
-                                else
-                                    (7 - row) * 8 + col
-
-                            light =
-                                modBy 2 (Chess.fileOf sq + Chess.rankOf sq) == 1
-
-                            isLast =
-                                case lastMove of
-                                    Just ( a, b ) ->
-                                        sq == a || sq == b
-
-                                    Nothing ->
-                                        False
-
-                            occupied =
-                                Chess.pieceAt board sq /= Nothing
-
-                            isTarget =
-                                List.member sq targets
-                        in
-                        div
-                            [ classList
-                                [ ( "sq", True )
-                                , ( "light", light )
-                                , ( "last", isLast )
-                                , ( "selected", p.selected == Just sq && live )
-                                , ( "check", checkSq == Just sq )
-                                , ( "target", isTarget && not occupied )
-                                , ( "target-capture", isTarget && occupied )
-                                , ( "hover", hoverSq == Just sq && isTarget )
-                                , ( "hint-sq", hintSq == Just sq )
-                                , ( "rank-" ++ String.fromInt (Dict.get sq grades |> Maybe.withDefault 2), isTarget && Dict.member sq grades )
-                                ]
-                            ]
-                            [ if col == 0 then
-                                span [ class "coord rank" ] [ text (String.fromInt (Chess.rankOf sq + 1)) ]
-
-                              else
-                                text ""
-                            , if row == 7 then
-                                span [ class "coord file" ] [ text (String.fromChar (Char.fromCode (97 + Chess.fileOf sq))) ]
-
-                              else
-                                text ""
-                            ]
-                    )
+                        isTarget =
+                            List.member sq targets
+                    in
+                    [ ( "last", isLast )
+                    , ( "selected", p.selected == Just sq && live )
+                    , ( "check", checkSq == Just sq )
+                    , ( "target", isTarget && not occupied )
+                    , ( "target-capture", isTarget && occupied )
+                    , ( "hover", hoverSq == Just sq && isTarget )
+                    , ( "hint-sq", hintSq == Just sq )
+                    , ( "rank-" ++ String.fromInt (Dict.get sq grades |> Maybe.withDefault 2), isTarget && Dict.member sq grades )
+                    ]
+                )
 
         arriving =
             if p.animate then
@@ -3923,7 +4489,12 @@ viewPanel model p g =
 -}
 viewWatchers : Game -> Html Msg
 viewWatchers g =
-    if g.watchers.count == 0 then
+    viewWatcherNames (g.you == Nothing) g.watchers
+
+
+viewWatcherNames : Bool -> { count : Int, names : List String } -> Html Msg
+viewWatcherNames watching watchers =
+    if watchers.count == 0 then
         text ""
 
     else
@@ -3931,11 +4502,11 @@ viewWatchers g =
             [ span [ class "watch-icon", A.attribute "aria-hidden" "true" ] []
             , span []
                 [ text
-                    (nameList g.watchers.count g.watchers.names
-                        ++ (if g.you == Nothing then
+                    (nameList watchers.count watchers.names
+                        ++ (if watching then
                                 " also watching"
 
-                            else if g.watchers.count == 1 then
+                            else if watchers.count == 1 then
                                 " is watching"
 
                             else
@@ -4589,6 +5160,464 @@ viewActions p g =
 
 
 -- LEADERBOARD
+
+
+-- THE FREE-FORM BOARD
+
+
+freeTitle : Api.Board -> String
+freeTitle b =
+    if b.mine then
+        "Your " ++ boardName
+
+    else
+        b.owner ++ "'s " ++ boardName
+
+
+startBoard : String
+startBoard =
+    "RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr"
+
+
+{-| The way in, on the home page.
+-}
+viewBoardCard : Model -> Html Msg
+viewBoardCard model =
+    if offline model then
+        text ""
+
+    else
+        a [ class "board-card rise rise-3", A.href "/board" ]
+            [ miniBoard model.pieces "....R.K......PPP..N........Q.................n..ppp..ppp...r..k." False
+            , div [ class "board-card-text" ]
+                [ h2 [] [ text boardName ]
+                , p [ class "muted" ] [ text "Set up any position to teach, learn or try out an idea. Save it for later, and share the link so others can watch and talk on video." ]
+                ]
+            , span [ class "fold-arrow", A.attribute "aria-hidden" "true" ] []
+            ]
+
+
+viewFree : Model -> FreeState -> Html Msg
+viewFree model f =
+    case f.board of
+        Nothing ->
+            viewBoardLoading
+
+        Just b ->
+            let
+                ( top, bottom ) =
+                    if f.flip then
+                        ( "PNBRQK", "pnbrqk" )
+
+                    else
+                        ( "pnbrqk", "PNBRQK" )
+            in
+            div [ class "play free" ]
+                [ div [ class "board-col" ]
+                    [ if b.mine then
+                        viewTray model.pieces f top (viewTool f Erase "Remove" "×" "Tap pieces to remove them")
+
+                      else
+                        viewTeacher b
+                    , div [ class "board-frame" ]
+                        [ viewFreeBoard model.pieces f b
+                        , if f.connected then
+                            text ""
+
+                          else
+                            div [ class "reconnecting" ] [ span [ class "spinner" ] [], text "Reconnecting…" ]
+                        ]
+                    , if b.mine then
+                        viewTray model.pieces f bottom (viewTool f Hand "Move" "✥" "Move pieces")
+
+                      else
+                        text ""
+                    ]
+                , viewFreePanel model f b
+                , viewPiecesSheet model
+                ]
+
+
+{-| Whose board it is, for everyone watching.
+-}
+viewTeacher : Api.Board -> Html Msg
+viewTeacher b =
+    div [ class "player-bar" ]
+        [ div [ class "player-id" ]
+            [ span [ class "avatar-wrap" ] [ avatar b.owner, span [ classList [ ( "presence", True ), ( "on", b.ownerHere ) ] ] [] ]
+            , div [ class "player-text" ]
+                [ div [ class "player-name" ] [ text b.owner ]
+                , div [ class "muted small" ]
+                    [ text
+                        (if b.ownerHere then
+                            "Moving the pieces"
+
+                         else
+                            "Away right now"
+                        )
+                    ]
+                ]
+            ]
+        ]
+
+
+{-| Pieces to add: drag one on, or tap it and then tap squares. The page
+measures presses on `.tray-piece` against the board, as if they began there.
+-}
+viewTray : String -> FreeState -> String -> Html Msg -> Html Msg
+viewTray set f pieces tool =
+    div [ class "tray" ]
+        ((String.toList pieces
+            |> List.reverse
+            |> List.map
+                (\c ->
+                    button
+                        [ classList [ ( "tray-btn tray-piece", True ), ( "on", f.tool == Put c ) ]
+                        , E.custom "pointerdown" (pointDecoder (FreeTray c) True)
+
+                        -- From the keyboard (a tap's click has a count).
+                        , E.on "click" (D.field "detail" D.int |> D.andThen (\n -> if n == 0 then D.succeed (PickTool (toggled f (Put c))) else D.fail "a tap"))
+                        , A.attribute "aria-pressed" (boolText (f.tool == Put c))
+                        , A.attribute "aria-label" ("Add a " ++ pieceName c)
+                        , A.title ("Add a " ++ pieceName c)
+                        ]
+                        [ img [ A.src (pieceSrc set (Chess.pieceFile c)), A.alt "", A.draggable "false" ] [] ]
+                )
+         )
+            ++ [ tool ]
+        )
+
+
+toggled : FreeState -> Tool -> Tool
+toggled f tool =
+    if f.tool == tool then
+        Hand
+
+    else
+        tool
+
+
+boolText : Bool -> String
+boolText on =
+    if on then
+        "true"
+
+    else
+        "false"
+
+
+viewTool : FreeState -> Tool -> String -> String -> String -> Html Msg
+viewTool f tool label icon title =
+    button
+        [ classList [ ( "tray-btn tray-tool", True ), ( "on", f.tool == tool ) ]
+        , E.onClick (PickTool (toggled f tool))
+        , A.attribute "aria-pressed" (boolText (f.tool == tool))
+        , A.title title
+        ]
+        [ span [ class "tray-icon", A.attribute "aria-hidden" "true" ] [ text icon ], span [] [ text label ] ]
+
+
+pieceName : Char -> String
+pieceName c =
+    Chess.pieceColor c
+        ++ " "
+        ++ (case Char.toLower c of
+                'k' ->
+                    "king"
+
+                'q' ->
+                    "queen"
+
+                'r' ->
+                    "rook"
+
+                'b' ->
+                    "bishop"
+
+                'n' ->
+                    "knight"
+
+                _ ->
+                    "pawn"
+           )
+
+
+viewFreeBoard : String -> FreeState -> Api.Board -> Html Msg
+viewFreeBoard set f b =
+    let
+        board =
+            freeShown f b
+
+        last =
+            freeLast f b
+
+        pos sq =
+            if f.flip then
+                ( 7 - Chess.fileOf sq, Chess.rankOf sq )
+
+            else
+                ( Chess.fileOf sq, 7 - Chess.rankOf sq )
+
+        dragged =
+            f.drag |> Maybe.andThen (\d -> if d.moved then Just d else Nothing)
+
+        hoverSq =
+            dragged |> Maybe.andThen (.at >> toSquare f.flip)
+
+        image c =
+            ( "background-image", "url(" ++ pieceSrc set (Chess.pieceFile c) ++ ")" )
+
+        floating d =
+            ( "drag"
+            , div
+                [ classList [ ( "piece dragging", True ), ( "leaving", hoverSq == Nothing ) ]
+                , vars [ image d.piece, ( "--x", String.fromFloat (d.at.x * 8 - 0.5) ), ( "--y", String.fromFloat (d.at.y * 8 - 0.5) ) ]
+                ]
+                []
+            )
+
+        piece sq =
+            if Maybe.andThen .from dragged == Just sq then
+                Nothing
+
+            else
+                Chess.pieceAt board sq
+                    |> Maybe.map
+                        (\c ->
+                            let
+                                ( x, y ) =
+                                    pos sq
+
+                                arrive =
+                                    f.animate && Maybe.map Tuple.second last == Just sq
+
+                                ( fx, fy ) =
+                                    last |> Maybe.map (Tuple.first >> pos) |> Maybe.withDefault ( x, y )
+                            in
+                            ( if arrive then
+                                "a" ++ String.fromInt f.glides
+
+                              else
+                                String.fromInt sq
+                            , div
+                                [ classList [ ( "piece", True ), ( "arrive", arrive ), ( "movable", b.mine ) ]
+                                , vars
+                                    [ image c
+                                    , ( "--x", String.fromInt x )
+                                    , ( "--y", String.fromInt y )
+                                    , ( "--fx", String.fromInt fx )
+                                    , ( "--fy", String.fromInt fy )
+                                    ]
+                                ]
+                                []
+                            )
+                        )
+    in
+    div
+        ([ A.id "board"
+         , classList
+            [ ( "board", True )
+            , ( "interactive", b.mine && f.tool == Hand )
+            , ( "placing", b.mine && f.tool /= Hand )
+            ]
+         ]
+            ++ (if b.mine then
+                    [ E.custom "pointerdown" (pointDecoder FreeDown True)
+                    , E.on "pointermove" (pointDecoder FreeMove False |> D.map .message)
+                    , E.on "pointerup" (pointDecoder FreeUp False |> D.map .message)
+                    , E.on "pointercancel" (D.succeed FreeCancel)
+                    , E.preventDefaultOn "contextmenu" (D.succeed ( FreeCancel, True ))
+                    ]
+
+                else
+                    []
+               )
+        )
+        [ div [ class "squares" ]
+            (viewSquares f.flip
+                (\sq ->
+                    [ ( "last", last |> Maybe.map (\( from, to ) -> sq == from || sq == to) |> Maybe.withDefault False )
+                    , ( "selected", f.selected == Just sq )
+                    , ( "hover", hoverSq == Just sq )
+                    ]
+                )
+            )
+        , Keyed.node "div"
+            [ class "pieces" ]
+            (List.filterMap piece (List.range 0 63) ++ (dragged |> Maybe.map (floating >> List.singleton) |> Maybe.withDefault []))
+        ]
+
+
+viewFreePanel : Model -> FreeState -> Api.Board -> Html Msg
+viewFreePanel model f b =
+    let
+        shown =
+            freeShown f b
+    in
+    aside [ classList [ ( "panel", True ), ( "watching", not b.mine ) ] ]
+        [ div [ class "panel-head" ]
+            [ div
+                [ class
+                    ("status "
+                        ++ (if b.ownerHere then
+                                "status-watch"
+
+                            else
+                                "status-over"
+                           )
+                    )
+                ]
+                [ span [ class "status-dot" ] [], text (freeTitle b) ]
+            , div [ class "panel-meta" ]
+                [ if b.mine then
+                    text ""
+
+                  else
+                    span [ class "chip chip-watch" ] [ text "Watching" ]
+                , button [ class "chip chip-add", E.onClick CopyBoardLink, A.title "Anyone with the link can watch and join the video call" ]
+                    [ text
+                        (if f.copied then
+                            "Link copied ✓"
+
+                         else
+                            "Copy watch link"
+                        )
+                    ]
+                ]
+            , viewWatcherNames (not b.mine) b.watchers
+            , viewFreeCall model b
+            ]
+        , if b.mine then
+            p [ class "muted small" ] [ text (toolTip f) ]
+
+          else
+            text ""
+        , div [ class "nav-row" ]
+            ((if b.mine then
+                [ navBtn "↶" "Undo" (Send "undo") (not b.undo)
+                , navBtn "↷" "Redo" (Send "redo") (not b.redo)
+                ]
+
+              else
+                []
+             )
+                ++ [ navBtn "⇅" "Flip board" Flip False
+                   , navBtn "♞" "Change pieces" TogglePieces False
+                   ]
+            )
+        , if b.mine then
+            div [ class "actions" ]
+                [ button [ class "btn btn-ghost btn-small", E.onClick (SetBoard startBoard), A.disabled (shown == startBoard) ] [ text "Starting position" ]
+                , button [ class "btn btn-ghost btn-small", E.onClick (SetBoard (String.repeat 64 ".")), A.disabled (pieceCount shown == 0) ] [ text "Clear board" ]
+                ]
+
+          else
+            a [ class "btn btn-ghost btn-small", A.href "/board" ] [ text ("Open your own " ++ boardName) ]
+        , if b.mine then
+            viewSetups model.pieces f
+
+          else
+            text ""
+        ]
+
+
+toolTip : FreeState -> String
+toolTip f =
+    case f.tool of
+        Hand ->
+            "Move any piece anywhere. Drag one off the board to remove it, or drag a new one on."
+
+        Put c ->
+            "Tap squares to add a " ++ pieceName c ++ ". Tap Move when you're done."
+
+        Erase ->
+            "Tap pieces to remove them. Tap Move when you're done."
+
+
+{-| The owner starts the call any time; people watching join while they're in.
+-}
+viewFreeCall : Model -> Api.Board -> Html Msg
+viewFreeCall model b =
+    case ( model.calls, b.call ) of
+        ( True, Just c ) ->
+            if model.call == Just c.id || not (b.mine || c.them) then
+                text ""
+
+            else
+                button
+                    [ classList [ ( "btn watch-call", True ), ( "btn-primary", not (List.isEmpty c.others) ), ( "btn-ghost", List.isEmpty c.others ) ]
+                    , E.onClick (StartCall c.id)
+                    ]
+                    [ span [ class "call-icon" ] []
+                    , text
+                        (if List.isEmpty c.others then
+                            "Start a video call"
+
+                         else
+                            "Join " ++ nameList (List.length c.others) c.others ++ " on video"
+                        )
+                    ]
+
+        _ ->
+            text ""
+
+
+viewSetups : String -> FreeState -> Html Msg
+viewSetups set f =
+    let
+        key =
+            String.trim >> String.toLower
+
+        taken =
+            List.any (\s -> key s.name == key f.setupName) f.setups
+
+        one s =
+            ( String.fromInt s.id
+            , div [ class "setup" ]
+                (if f.deleting == Just s.id then
+                    [ span [ class "setup-name setup-ask" ] [ text ("Delete " ++ s.name ++ "?") ]
+                    , button [ class "btn btn-small btn-ghost", E.onClick KeepSetup ] [ text "Keep" ]
+                    , button [ class "btn btn-small btn-danger", E.onClick (DeleteSetup s.id) ] [ text "Delete" ]
+                    ]
+
+                 else
+                    [ button [ class "setup-open", E.onClick (SetBoard s.board), A.title ("Put " ++ s.name ++ " on the board") ]
+                        [ miniBoard set s.board f.flip, span [ class "setup-name" ] [ text s.name ] ]
+                    , button [ class "friend-remove", E.onClick (DeleteSetup s.id), A.attribute "aria-label" ("Delete " ++ s.name), A.title "Delete" ] [ text "×" ]
+                    ]
+                )
+            )
+    in
+    section [ class "setups" ]
+        [ h3 [ class "fold-title muted" ] [ text "Saved setups" ]
+        , Html.form [ class "setup-form", E.onSubmit SaveSetup ]
+            [ input
+                [ A.value f.setupName
+                , E.onInput SetupName
+                , A.placeholder "Name this setup"
+                , A.maxlength 60
+                , A.attribute "aria-label" "Setup name"
+                , A.attribute "enterkeyhint" "done"
+                , A.attribute "autocomplete" "off"
+                ]
+                []
+            , button [ class "btn btn-primary", A.type_ "submit", A.disabled (f.saving || String.trim f.setupName == "") ]
+                [ text
+                    (if taken then
+                        "Replace"
+
+                     else
+                        "Save"
+                    )
+                ]
+            ]
+        , if List.isEmpty f.setups then
+            p [ class "setups-empty muted small" ] [ text "Save what's on the board to come back to it later." ]
+
+          else
+            Keyed.node "div" [ class "setup-list" ] (List.map one f.setups)
+        ]
+
 
 
 viewLeaderboard : Model -> Html Msg

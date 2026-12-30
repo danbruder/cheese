@@ -11,6 +11,8 @@ module Chess exposing
     , pieceColor
     , pieceFile
     , rankOf
+    , relocate
+    , setAt
     , squareFromName
     , squareName
     )
@@ -143,6 +145,19 @@ isPromotion legal from to =
 setAt : Int -> Char -> String -> String
 setAt sq c board =
     String.left sq board ++ String.fromChar c ++ String.dropLeft (sq + 1) board
+
+
+{-| Picks up whatever's on one square and puts it on another, whatever the
+rules say. Nothing changes if there's nothing to pick up.
+-}
+relocate : Int -> Int -> String -> String
+relocate from to board =
+    case pieceAt board from of
+        Just c ->
+            board |> setAt from '.' |> setAt to c
+
+        Nothing ->
+            board
 
 
 {-| Draws a move on the board: castling moves the rook, en passant takes

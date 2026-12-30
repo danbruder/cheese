@@ -79,6 +79,14 @@ suite =
                 in
                 Chess.captures b
                     |> Expect.equal { byWhite = [], byBlack = [ 'Q' ], advantage = -9 }
+        , test "relocate ignores the rules, and castling" <|
+            \_ ->
+                [ Chess.relocate 4 6 start, Chess.relocate 0 56 start, Chess.relocate 20 0 start ]
+                    |> Expect.equal
+                        [ "RNBQ.BKRPPPPPPPP" ++ String.dropLeft 16 start
+                        , ".NBQKBNR" ++ String.slice 8 56 start ++ "Rnbqkbnr"
+                        , start
+                        ]
         , test "clock formats" <|
             \_ ->
                 [ 300000, 61000, 59001, 9400, 0, 3725000 ]

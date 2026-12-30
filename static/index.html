@@ -61,6 +61,7 @@
       // event decoder, so tag each pointer event that starts on the board
       // with its position as a fraction of the board (cheeseX, cheeseY), and
       // capture the pointer so the drag keeps reporting outside the board.
+      // A press on a piece to add (.tray-piece) counts as the board's too.
       var activeBoard = null;
       function onBoard(board, cx, cy) {
         var r = board.getBoundingClientRect();
@@ -68,7 +69,7 @@
       }
       ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach(function (type) {
         document.addEventListener(type, function (e) {
-          var board = type === "pointerdown" ? (e.target.closest && e.target.closest("#board")) : activeBoard;
+          var board = type === "pointerdown" ? (e.target.closest && (e.target.closest("#board") || (e.target.closest(".tray-piece") && document.getElementById("board")))) : activeBoard;
           if (!board) return;
           if (type === "pointerdown") {
             if (e.button !== 0) return;
@@ -166,6 +167,7 @@
         wanted = id;
         clearTimeout(timer);
         if (socket) { var old = socket; socket = null; old.close(); }
+        if (localOpen && !local.isLocal(id)) local.close();
         localOpen = !!(local && local.isLocal(id));
         if (localOpen) { wanted = null; local.open(id); return; }
         connect();

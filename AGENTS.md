@@ -25,6 +25,11 @@ Backend (`src/`):
   browser's localStorage and on the player (`setPrefs`; part of `player` in
   the JSON). The server's copy wins unless the browser has an unsent change;
   signing in takes the account's. `Main.elm`: `changePrefs`, `syncPrefs`.
+- `boards.rs`: the free-form Cheese Board (`/board`, `/b/{id}`): one board
+  per player with its undo steps, saved setups, and its own live rooms. It
+  uses the game's socket route with ids `b-{id}` (`main::board_loop`), and
+  the same for its call. Only the owner's actions change it. The name people
+  see is `boards::NAME` here and `boardName` in `Main.elm`.
 - `leaderboard.rs`: each claimed name's wins out of wins and losses
   against people (no draws) (`/leaderboard`), and your own for the account page.
 - `presence.rs`: who has a page open (`/live` socket, one per page), and the

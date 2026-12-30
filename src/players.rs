@@ -288,6 +288,7 @@ fn merge(conn: &Connection, guest: i64, into: i64) -> Result<()> {
     )?;
     conn.execute("UPDATE games SET creator_id = ?2 WHERE creator_id = ?1", params![guest, into])?;
     crate::friends::merge(conn, guest, into)?;
+    crate::boards::merge(conn, guest, into)?;
     // The account's own preferences win over the guest's.
     conn.execute(
         "UPDATE players SET prefs = COALESCE(prefs, (SELECT prefs FROM players WHERE id = ?1)) WHERE id = ?2",
