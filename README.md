@@ -15,7 +15,11 @@ the embedded Elm app. Deployed on litehouse.
 - **Games.** `createGame` picks a time control and a colour and returns a
   short id; `/g/{id}` is the shareable link (its page title and preview say
   who's inviting you). The first other person to open it and press Play
-  takes the open seat; anyone after that watches.
+  takes the open seat; anyone after that
+  watches: they see the board, clocks and moves live, can chat, can join the
+  players' video call, and follow along to a rematch. The players see who's
+  there, and have a "Copy watch link" button; friends of a player get a Watch
+  button on their home page.
 - **Rules on the server.** `chess.rs` wraps `cozy-chess`: legal moves, SAN,
   checkmate, stalemate, threefold repetition, fifty moves, insufficient
   material. The browser only draws: it gets the board after every ply and
@@ -41,7 +45,8 @@ the embedded Elm app. Deployed on litehouse.
   beside the board, a strip above it on a phone, or half or all of the
   screen. [Piper](https://github.com/danbruder/piper) carries the call; the
   server only signs a ticket for each player (`src/piper.rs`). It carries on
-  through rematches. Not for spectators or games against the computer.
+  through rematches. People
+  watching can join while a player is in it. Not for games against the computer.
 - **Draws, resigning, aborting, rematches** are socket actions
   (`hub::Action`). A rematch swaps colours and both pages follow it.
 

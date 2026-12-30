@@ -201,6 +201,13 @@ strong { font-weight: 600; }
   border: 1px solid var(--line);
 }
 .chip-watch { color: var(--blue); }
+.watchers { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.88rem; line-height: 1.35; overflow-wrap: anywhere; }
+.watch-icon {
+  flex: none; width: 18px; height: 18px; background: var(--blue);
+  --eye: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+  -webkit-mask: var(--eye) center / contain no-repeat; mask: var(--eye) center / contain no-repeat;
+}
+.watch-call { gap: 9px; overflow-wrap: anywhere; }
 
 .card {
   background: linear-gradient(180deg, var(--surface), var(--bg-2));
@@ -913,6 +920,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   animation: ctoast 4.6s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
 }
 .ctoast-side { flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--gold); }
+.ctoast-side.side-none { background: var(--blue); }
 .ctoast-side.side-white { background: #f3ead8; }
 .ctoast-side.side-black { background: #2a2622; box-shadow: inset 0 0 0 1.5px rgba(255, 240, 210, 0.45); }
 .ctoast-body { display: grid; gap: 1px; min-width: 0; }

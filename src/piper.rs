@@ -1,6 +1,6 @@
-//! Video calls between a game's two players, by Piper
+//! Video calls between a game's players and whoever's watching, by Piper
 //! (github.com/danbruder/piper, docs/embedding.md). The page shows the call
-//! with Piper's `embed.js`; all we do is sign a ticket for each player who
+//! with Piper's `embed.js`; all we do is sign a ticket for each person who
 //! wants in. Piper has the same key, so the servers never talk.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

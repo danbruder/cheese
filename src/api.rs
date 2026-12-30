@@ -307,12 +307,16 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             let b: ImportIn = parse(body)?;
             Ok(json!({"id": import_game(app, me, b)?}))
         }
-        // Into the video call with your opponent.
+        // Into the game's video call: its players any time, and anyone
+        // watching (they have the link) while a player is in it.
         "callTicket" => {
             let b: CallIn = parse(body)?;
             let piper = app.piper.as_ref().ok_or_else(|| oops("Video calls aren't set up here."))?;
             let game = Game::load(&app.db.read(), &b.id)?.ok_or_else(|| oops("There's no such game."))?;
-            let call = game.call().filter(|_| game.side_of(me).is_some()).ok_or_else(|| oops("Only the two players can call each other."))?;
+            let call = game.call().ok_or_else(|| oops("This game has no video call."))?;
+            if game.side_of(me).is_none() && !app.hub.call_is_on(call) {
+                return Err(oops("The players aren't on video right now."));
+            }
             Ok(json!({"ticket": piper.ticket(call, me, &ctx.player.name)}))
         }
         // Your friend link's secret.

@@ -1,4 +1,4 @@
-//! Game chat: the two players can talk; anyone watching can read along.
+//! Game chat: the two players and anyone watching can talk.
 
 use anyhow::Result;
 use rusqlite::{params, Connection};

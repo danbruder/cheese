@@ -30,6 +30,8 @@ pub const CLAIM: Rule = Rule::new(10, 3600);
 pub const SEARCH: Rule = Rule::new(120, 60);
 /// Friend requests by name, per IP.
 pub const ASK: Rule = Rule::new(20, 600);
+/// Chat messages, per player.
+pub const CHAT: Rule = Rule::new(20, 30);
 
 #[derive(Clone, Copy)]
 struct Bucket {

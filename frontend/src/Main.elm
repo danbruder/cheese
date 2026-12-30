@@ -1506,8 +1506,9 @@ receive g at p model =
                     Cmd.none
 
         follow =
-            case ( Maybe.andThen .rematchId prev, g.rematchId, g.you ) of
-                ( Nothing, Just id, Just _ ) ->
+            -- Players and people watching alike go on to the rematch.
+            case ( Maybe.andThen .rematchId prev, g.rematchId ) of
+                ( Nothing, Just id ) ->
                     if prev /= Nothing then
                         Nav.pushUrl model.key ("/g/" ++ id)
 
@@ -1610,7 +1611,7 @@ receive g at p model =
         ( rung, ringCmd ) =
             case ( calling, g.call ) of
                 ( True, Just c ) ->
-                    ring (theirName g ++ " is on video") c.id next
+                    ring (Maybe.withDefault (theirName g) (List.head c.others) ++ " is on video") c.id next
 
                 _ ->
                     ( next, Cmd.none )
@@ -2137,14 +2138,33 @@ viewOnline model =
                     (List.take 6 here
                         |> List.map
                             (\f ->
-                                button [ class "online-friend pop", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing), A.title ("Play " ++ f.name) ]
-                                    [ friendAvatar f
-                                    , span [ class "online-name" ] [ text f.name ]
-                                    , span [ class "online-play" ] [ text "Play" ]
-                                    ]
+                                let
+                                    pill label =
+                                        [ friendAvatar f
+                                        , span [ class "online-name" ] [ text f.name ]
+                                        , span [ class "online-play" ] [ text label ]
+                                        ]
+                                in
+                                case f.game of
+                                    Just id ->
+                                        a [ class "online-friend pop", A.href ("/g/" ++ id) ] (pill (watchLabel model id))
+
+                                    Nothing ->
+                                        button [ class "online-friend pop", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing), A.title ("Play " ++ f.name) ] (pill "Play")
                             )
                     )
                 ]
+
+
+{-| What going to a friend's game is: watching it, unless it's with you.
+-}
+watchLabel : Model -> String -> String
+watchLabel model id =
+    if model.me |> Maybe.map (.games >> List.any (\g -> g.id == id)) |> Maybe.withDefault False then
+        "Go back"
+
+    else
+        "Watch"
 
 
 friendAvatar : Api.Friend -> Html msg
@@ -2228,27 +2248,31 @@ viewFriend model f =
 
                 _ ->
                     ( case ( f.online, f.game ) of
-                        ( True, Just id ) ->
-                            span [] [ text "In a game · ", a [ class "friend-watch", A.href ("/g/" ++ id) ] [ text "Watch" ] ]
+                        ( True, Just _ ) ->
+                            text "Playing now"
 
                         ( True, Nothing ) ->
                             text "Online"
 
                         _ ->
                             text "Offline"
-                    , [ if f.online then
-                            button [ class "btn btn-small btn-primary", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing) ]
-                                [ text
-                                    (if model.inviting == Just f.id then
-                                        "Inviting…"
+                    , [ case ( f.online, f.game ) of
+                            ( True, Just id ) ->
+                                a [ class "btn btn-small btn-primary", A.href ("/g/" ++ id) ] [ text (watchLabel model id) ]
 
-                                     else
-                                        "Play"
-                                    )
-                                ]
+                            ( True, Nothing ) ->
+                                button [ class "btn btn-small btn-primary", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing) ]
+                                    [ text
+                                        (if model.inviting == Just f.id then
+                                            "Inviting…"
 
-                        else
-                            text ""
+                                         else
+                                            "Play"
+                                        )
+                                    ]
+
+                            _ ->
+                                text ""
                       , button [ class "friend-remove", E.onClick (RemoveFriend f.id), A.attribute "aria-label" ("Remove " ++ f.name) ] [ text "×" ]
                       ]
                     )
@@ -3507,6 +3531,10 @@ viewCallButton : Model -> Game -> Html Msg
 viewCallButton model g =
     case ( model.calls && g.you /= Nothing, g.call ) of
         ( True, Just c ) ->
+            let
+                on =
+                    not (List.isEmpty c.others)
+            in
             if model.call == Just c.id then
                 text ""
 
@@ -3515,8 +3543,8 @@ viewCallButton model g =
                     [ classList [ ( "call-btn", True ), ( "ringing", c.them ) ]
                     , E.onClick (StartCall c.id)
                     , A.attribute "aria-label"
-                        (if c.them then
-                            "Join the video call with " ++ theirName g
+                        (if on then
+                            "Join the video call with " ++ nameList (List.length c.others) c.others
 
                          else
                             "Video call " ++ theirName g
@@ -3524,7 +3552,7 @@ viewCallButton model g =
                     , A.title "Video call"
                     ]
                     [ span [ class "call-icon" ] []
-                    , if c.them then
+                    , if on then
                         text "Join"
 
                       else
@@ -3847,7 +3875,22 @@ viewPanel model p g =
 
                   else
                     text ""
+                , if g.status == Active && not (String.startsWith "local-" g.id) then
+                    button [ class "chip chip-add", E.onClick Copy, A.title "Anyone with the link can watch, chat and join the video call" ]
+                        [ text
+                            (if p.copied then
+                                "Link copied ✓"
+
+                             else
+                                "Copy watch link"
+                            )
+                        ]
+
+                  else
+                    text ""
                 ]
+            , viewWatchers g
+            , viewWatchCall model g
             ]
         , viewDrawOffer g
         , if g.coached then
@@ -3874,6 +3917,86 @@ viewPanel model p g =
         , viewActions p g
         , viewChat model.prefs.chat now p g
         ]
+
+
+{-| Who else is here to watch.
+-}
+viewWatchers : Game -> Html Msg
+viewWatchers g =
+    if g.watchers.count == 0 then
+        text ""
+
+    else
+        div [ class "watchers" ]
+            [ span [ class "watch-icon", A.attribute "aria-hidden" "true" ] []
+            , span []
+                [ text
+                    (nameList g.watchers.count g.watchers.names
+                        ++ (if g.you == Nothing then
+                                " also watching"
+
+                            else if g.watchers.count == 1 then
+                                " is watching"
+
+                            else
+                                " are watching"
+                           )
+                    )
+                ]
+            ]
+
+
+{-| Watching, and the players are on video: join them.
+-}
+viewWatchCall : Model -> Game -> Html Msg
+viewWatchCall model g =
+    case ( model.calls && g.you == Nothing, g.call ) of
+        ( True, Just c ) ->
+            if c.them && model.call /= Just c.id then
+                button [ class "btn btn-primary watch-call", E.onClick (StartCall c.id) ]
+                    [ span [ class "call-icon" ] [], text ("Join " ++ nameList (List.length c.others) c.others ++ " on video") ]
+
+            else
+                text ""
+
+        _ ->
+            text ""
+
+
+{-| "Ann", "Ann and Bo", "Ann, Bo and 3 others", from a count and the first
+few names.
+-}
+nameList : Int -> List String -> String
+nameList count names =
+    let
+        shown =
+            if count <= 3 then
+                List.take 3 names
+
+            else
+                List.take 2 names
+
+        rest =
+            count - List.length shown
+    in
+    if rest > 0 then
+        String.join ", " shown
+            ++ " and "
+            ++ String.fromInt rest
+            ++ (if rest == 1 then
+                    " other"
+
+                else
+                    " others"
+               )
+
+    else
+        case List.reverse shown of
+            last :: first :: more ->
+                String.join ", " (List.reverse (first :: more)) ++ " and " ++ last
+
+            _ ->
+                String.concat shown
 
 
 {-| A panel's title, which opens and closes it. `note` shows while closed.
@@ -3910,7 +4033,12 @@ foldHead title id open msg note =
 
 hasChat : Game -> Bool
 hasChat g =
-    not ((g.you == Nothing && List.isEmpty g.chat) || vsComputer g)
+    if g.you == Nothing then
+        g.status /= Waiting
+
+    else
+        -- The computer doesn't talk, but people watching might.
+        not (vsComputer g) || g.watchers.count > 0 || not (List.isEmpty g.chat)
 
 
 viewChat : Bool -> Int -> PlayState -> Game -> Html Msg
@@ -3938,7 +4066,17 @@ viewChat open now p g =
             , Keyed.node "div"
                 [ class "chat-log", A.id "chat-log", A.attribute "aria-live" "polite" ]
                 ((if List.isEmpty g.chat && p.typingUntil <= now then
-                    [ ( "empty", div [ class "chat-empty" ] [ text "Say hi to your opponent" ] ) ]
+                    [ ( "empty", div [ class "chat-empty" ] [ text
+                                (if g.you == Nothing then
+                                    "Say hi to the players"
+
+                                 else if vsComputer g then
+                                    "Say hi to whoever's watching"
+
+                                 else
+                                    "Say hi to your opponent"
+                                )
+                            ] ) ]
 
                   else
                     List.map
@@ -3949,7 +4087,15 @@ viewChat open now p g =
                                     text ""
 
                                   else
-                                    span [ class "msg-name" ] [ text m.name ]
+                                    span [ class "msg-name" ]
+                                        [ text
+                                            (if m.side == Nothing then
+                                                m.name ++ " · watching"
+
+                                             else
+                                                m.name
+                                            )
+                                        ]
                                 , span [ class "msg-text" ] [ text m.text ]
                                 ]
                             )
@@ -3967,23 +4113,19 @@ viewChat open now p g =
                             []
                        )
                 )
-            , if g.you /= Nothing then
-                Html.form [ class "chat-form", E.onSubmit SendChat ]
-                    [ input
-                        [ A.value p.chatDraft
-                        , E.onInput ChatInput
-                        , A.placeholder "Message"
-                        , A.maxlength 300
-                        , A.attribute "aria-label" "Chat message"
-                        , A.attribute "enterkeyhint" "send"
-                        , A.attribute "autocomplete" "off"
-                        ]
-                        []
-                    , button [ class "chat-send", A.type_ "submit", A.disabled (String.trim p.chatDraft == ""), A.attribute "aria-label" "Send" ] [ text "↑" ]
+            , Html.form [ class "chat-form", E.onSubmit SendChat ]
+                [ input
+                    [ A.value p.chatDraft
+                    , E.onInput ChatInput
+                    , A.placeholder "Message"
+                    , A.maxlength 300
+                    , A.attribute "aria-label" "Chat message"
+                    , A.attribute "enterkeyhint" "send"
+                    , A.attribute "autocomplete" "off"
                     ]
-
-              else
-                text ""
+                    []
+                , button [ class "chat-send", A.type_ "submit", A.disabled (String.trim p.chatDraft == ""), A.attribute "aria-label" "Send" ] [ text "↑" ]
+                ]
             ]
 
 

@@ -4,7 +4,7 @@
 //! room can be dropped and loaded again at any time.
 
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,11 +14,14 @@ use crate::chat;
 use crate::coach;
 use crate::db::{now_ms, Db};
 use crate::util::oops;
-use crate::game::{Game, Names};
+use crate::game::{Game, Names, Status};
 use crate::friends;
 use crate::players;
 use crate::presence::Presence;
 use crate::store;
+
+/// How many people watching a snapshot names (it counts them all).
+const SHOWN_WATCHERS: usize = 12;
 
 pub struct Room {
     pub game: Mutex<Game>,
@@ -26,7 +29,8 @@ pub struct Room {
     /// Who just typed in the chat (not saved, not part of the snapshot).
     pub typing: broadcast::Sender<i64>,
     online: Mutex<HashMap<i64, usize>>,
-    /// Which players' pages say they're in the game's video call.
+    /// Whose pages say they're in the game's video call: players, and
+    /// people watching.
     calling: Mutex<HashSet<i64>>,
     sockets: AtomicU64,
     timer: AtomicU64,
@@ -130,17 +134,29 @@ impl Hub {
             (Some(me), Some(them)) if game.bot.is_none() => friends::between(&conn, me, them).ok(),
             _ => None,
         };
+        // Everyone here to watch, by name. Whoever opens a waiting game is
+        // deciding whether to play, not watching.
+        let online = room.online.lock().unwrap().clone();
+        let mut here: Vec<i64> = online.keys().copied().filter(|id| game.status != Status::Waiting && game.side_of(*id).is_none()).collect();
+        here.sort_unstable();
+        let others: Vec<i64> = here.iter().copied().filter(|id| Some(*id) != viewer).collect();
+        let named = |ids: &[i64]| ids.iter().take(SHOWN_WATCHERS).filter_map(|id| name(Some(*id))).map(|(n, _)| n).collect::<Vec<_>>();
+        let watchers = json!({ "count": others.len(), "names": named(&others) });
+        // The video call: who else is in it, players first.
+        let call = game.call().zip(viewer).map(|(id, me)| {
+            let calling = room.calling.lock().unwrap().clone();
+            let mut others: Vec<i64> = calling.iter().copied().filter(|p| *p != me).collect();
+            others.sort_unstable_by_key(|p| (game.side_of(*p).is_none(), *p));
+            let them = others.iter().any(|p| game.side_of(*p).is_some());
+            json!({ "id": id, "you": calling.contains(&me), "them": them, "others": named(&others) })
+        });
         let invited = if viewer == Some(game.creator) && them.is_none() { friends::invited(&conn, &game.id).ok().flatten() } else { None };
         drop(conn);
-        let online = room.online.lock().unwrap().clone();
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
-        // The video call, for its two players.
-        if let (Some(id), Some(me)) = (game.call(), viewer.filter(|v| game.side_of(*v).is_some())) {
-            let calling = room.calling.lock().unwrap();
-            v["call"] = serde_json::json!({ "id": id, "you": calling.contains(&me), "them": calling.iter().any(|p| *p != me) });
-        }
-        v["friend"] = serde_json::json!(friend);
-        v["invited"] = serde_json::json!(invited.map(|(name, declined)| serde_json::json!({ "name": name, "declined": declined })));
+        v["watchers"] = watchers;
+        v["call"] = json!(call);
+        v["friend"] = json!(friend);
+        v["invited"] = json!(invited.map(|(name, declined)| json!({ "name": name, "declined": declined })));
         v["chat"] = Value::Array(chat);
         v["notes"] = Value::Array(notes);
         v
@@ -152,6 +168,16 @@ impl Hub {
         room.is_some_and(|r| r.online.lock().unwrap().get(&player).copied().unwrap_or(0) > 0)
     }
 
+    /// Whether one of a game's players is in this call right now (its id
+    /// carries on through rematches), so people watching can join them.
+    pub fn call_is_on(&self, call: &str) -> bool {
+        let rooms: Vec<_> = self.rooms.lock().unwrap().values().cloned().collect();
+        rooms.iter().any(|room| {
+            let game = room.game.lock().unwrap().clone();
+            game.call() == Some(call) && room.calling.lock().unwrap().iter().any(|p| game.side_of(*p).is_some())
+        })
+    }
+
     /// The game against another person each of these players is in right now
     /// (it's going, and they have it open).
     pub fn playing(&self) -> HashMap<i64, String> {
@@ -160,7 +186,7 @@ impl Hub {
         for room in rooms {
             let (id, players) = {
                 let g = room.game.lock().unwrap();
-                if g.status != crate::game::Status::Active || g.bot.is_some() {
+                if g.status != Status::Active || g.bot.is_some() {
                     continue;
                 }
                 (g.id.clone(), [g.white, g.black])
@@ -188,6 +214,7 @@ impl Hub {
             if let Some(n) = online.get_mut(&p) {
                 *n = n.saturating_sub(1);
                 if *n == 0 {
+                    online.remove(&p);
                     room.calling.lock().unwrap().remove(&p);
                 }
             }
@@ -215,11 +242,7 @@ impl Hub {
             return Ok(());
         }
         if let Action::Call { on } = action {
-            let theirs = {
-                let g = room.game.lock().unwrap();
-                g.call().is_some() && g.side_of(player).is_some()
-            };
-            if theirs {
+            if room.game.lock().unwrap().call().is_some() {
                 let mut calling = room.calling.lock().unwrap();
                 let changed = if on { calling.insert(player) } else { calling.remove(&player) };
                 drop(calling);
@@ -232,8 +255,8 @@ impl Hub {
         if let Action::Chat { text } = &action {
             let id = {
                 let g = room.game.lock().unwrap();
-                if g.side_of(player).is_none() {
-                    return Err(oops("Only the players can chat."));
+                if g.status == Status::Waiting && g.side_of(player).is_none() {
+                    return Err(oops("You can chat once the game starts."));
                 }
                 g.id.clone()
             };
@@ -330,7 +353,7 @@ impl Hub {
     pub fn player_changed(&self, player: i64) {
         for room in self.rooms.lock().unwrap().values() {
             let g = room.game.lock().unwrap();
-            if g.white == Some(player) || g.black == Some(player) {
+            if g.side_of(player).is_some() || room.online.lock().unwrap().contains_key(&player) {
                 let _ = room.tx.send(());
             }
         }
@@ -370,7 +393,7 @@ impl Hub {
             if side.is_none() || g.coached() != side {
                 return Err(oops("Hints are for coached games."));
             }
-            if g.status != crate::game::Status::Active || side != Some(g.pos.turn()) {
+            if g.status != Status::Active || side != Some(g.pos.turn()) {
                 return Err(oops("Hints come on your move."));
             }
             if g.hint.as_ref().is_some_and(|h| h.ply == g.pos.moves.len()) {
@@ -400,7 +423,7 @@ impl Hub {
         let pos = {
             let g = room.game.lock().unwrap();
             let Some(side) = g.coached() else { return };
-            if g.status != crate::game::Status::Active || g.pos.turn() != side {
+            if g.status != Status::Active || g.pos.turn() != side {
                 return;
             }
             if g.ranks.as_ref().is_some_and(|r| r.ply == g.pos.moves.len()) {
@@ -436,7 +459,7 @@ impl Hub {
         let (side, level, bot, pos) = {
             let g = room.game.lock().unwrap();
             let Some((side, level)) = g.bot else { return };
-            if g.status != crate::game::Status::Active || g.pos.turn() != side {
+            if g.status != Status::Active || g.pos.turn() != side {
                 drop(g);
                 self.rank(room);
                 return;
@@ -455,7 +478,7 @@ impl Hub {
             }
             let played = {
                 let mut g = room.game.lock().unwrap();
-                if g.pos.moves != line || g.pos.turn() != side || g.status != crate::game::Status::Active {
+                if g.pos.moves != line || g.pos.turn() != side || g.status != Status::Active {
                     return;
                 }
                 match g.play(bot, &uci, now_ms()) {
@@ -508,7 +531,7 @@ impl Hub {
 mod tests {
     use super::*;
     use crate::chess::Side;
-    use crate::game::{Status, TimeControl};
+    use crate::game::TimeControl;
 
     #[tokio::test]
     async fn flag_falls_on_its_own() {

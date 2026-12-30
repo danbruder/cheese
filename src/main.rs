@@ -244,6 +244,9 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
                     let reply = match (player, serde_json::from_str::<hub::Action>(&text)) {
                         (None, _) => Some("Reload the page to play.".to_string()),
                         (_, Err(_)) => Some("That didn't make sense to the server.".to_string()),
+                        (Some(p), Ok(hub::Action::Chat { .. })) if !app.limits.take("chat", &p.to_string(), limits::CHAT) => {
+                            Some("That's a lot of messages. Wait a moment.".to_string())
+                        }
                         (Some(p), Ok(action)) => app.hub.act(&room, p, action).err().map(|e| {
                             if e.downcast_ref::<UserError>().is_none() {
                                 tracing::error!(error = %format!("{e:#}"), "game action failed");
@@ -808,9 +811,30 @@ mod tests {
         assert_eq!(g["sans"][0], "e4");
         assert_eq!(g["legal"].as_array().unwrap().len(), 20);
 
+        // A friend with the link watches: named to the players, no moves of
+        // their own, and part of the chat.
+        assert_eq!(g["watchers"], json!({"count": 0, "names": []}));
+        let (_, h, _) = send(&app, rpc_req("setName", json!({"name": "Cleo"}), None)).await;
+        let cleo = cookie_of(&h);
+        let ticket = |c: &str| rpc_req("callTicket", json!({"id": id}), Some(c));
+        let mut c = connect(cleo.clone()).await;
+        let seen = next_state(&mut c).await;
+        assert_eq!((&seen["you"], &seen["watchers"]["count"], &seen["sans"][0]), (&Value::Null, &json!(0), &json!("e4")));
+        assert!(seen["legal"].as_array().unwrap().is_empty());
+        while g["watchers"]["count"] != 1 {
+            g = next_state(&mut b).await;
+        }
+        assert_eq!(g["watchers"]["names"], json!(["Cleo"]));
+        c.send(M::Text(r#"{"type":"chat","text":"go Bob"}"#.into())).await.unwrap();
+        while g["chat"].as_array().unwrap().is_empty() {
+            g = next_state(&mut b).await;
+        }
+        assert_eq!((&g["chat"][0]["name"], &g["chat"][0]["side"]), (&json!("Cleo"), &Value::Null));
+        assert_eq!(send(&app, ticket(&cleo)).await.0, StatusCode::BAD_REQUEST, "nobody to join yet");
+
         // A video call: each player hears about the other joining it, and
-        // only the players get tickets.
-        assert_eq!(g["call"], json!({"id": id, "you": false, "them": false}));
+        // people watching can join them.
+        assert_eq!(g["call"], json!({"id": id, "you": false, "them": false, "others": []}));
         a.send(M::Text(r#"{"type":"call","on":true}"#.into())).await.unwrap();
         let mut g = next_state(&mut b).await;
         while g["call"]["them"] != true {
@@ -819,8 +843,22 @@ mod tests {
         let (s, _, v) = send(&app, rpc_req("callTicket", json!({"id": id}), Some(&bob_too))).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         assert_eq!(v["ticket"].as_str().unwrap().split('.').count(), 3);
-        let (s, _, _) = send(&app, rpc_req("callTicket", json!({"id": id}), None)).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "not for people watching");
+        assert_eq!(send(&app, ticket(&cleo)).await.0, StatusCode::OK);
+        c.send(M::Text(r#"{"type":"call","on":true}"#.into())).await.unwrap();
+        while g["call"]["others"].as_array().unwrap().len() < 2 {
+            g = next_state(&mut b).await;
+        }
+        assert_eq!(g["call"]["others"][1], "Cleo", "players first");
+        a.send(M::Text(r#"{"type":"call","on":false}"#.into())).await.unwrap();
+        while g["call"]["them"] != false {
+            g = next_state(&mut b).await;
+        }
+        assert_eq!(g["call"]["others"], json!(["Cleo"]));
+        assert_eq!(send(&app, ticket(&cleo)).await.0, StatusCode::BAD_REQUEST, "only while a player is in");
+        drop(c);
+        while g["watchers"]["count"] != 0 || g["call"]["others"] != json!([]) {
+            g = next_state(&mut b).await;
+        }
 
         // An illegal move gets an error and the current state back.
         b.send(M::Text(r#"{"type":"move","uci":"e7e4"}"#.into())).await.unwrap();

@@ -131,13 +131,23 @@ type alias ChatMessage =
     }
 
 
-{-| The two players' video call: who's in it. The same id carries on through
-rematches.
+{-| The game's video call: whether you're in it, whether a player (other than
+you) is, and the names of everyone else in it, players first. The same id
+carries on through rematches.
 -}
 type alias Call =
     { id : String
     , you : Bool
     , them : Bool
+    , others : List String
+    }
+
+
+{-| Everyone else here to watch: how many, and the first few names.
+-}
+type alias Watchers =
+    { count : Int
+    , names : List String
     }
 
 
@@ -174,6 +184,7 @@ type alias Game =
 
     -- Your waiting game: the friend it's for, and whether they said not now.
     , invited : Maybe ( String, Bool )
+    , watchers : Watchers
     }
 
 
@@ -400,9 +411,10 @@ gameDecoder =
         |> maybe "hint" hintDecoder
         |> maybe "ranks" ranksDecoder
         |> andMap (D.oneOf [ D.field "notes" (D.list noteDecoder), D.succeed [] ])
-        |> maybe "call" (D.map3 Call (D.field "id" D.string) (D.field "you" D.bool) (D.field "them" D.bool))
+        |> maybe "call" (D.map4 Call (D.field "id" D.string) (D.field "you" D.bool) (D.field "them" D.bool) (D.field "others" (D.list D.string)))
         |> maybe "friend" D.string
         |> maybe "invited" (D.map2 Tuple.pair (D.field "name" D.string) (D.field "declined" D.bool))
+        |> andMap (D.oneOf [ D.field "watchers" (D.map2 Watchers (D.field "count" D.int) (D.field "names" (D.list D.string))), D.succeed (Watchers 0 []) ])
 
 
 sanUci : Decoder ( String, String )
