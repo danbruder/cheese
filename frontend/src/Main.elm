@@ -2,6 +2,7 @@ port module Main exposing (main)
 
 import Api exposing (Game, Status(..))
 import Browser
+import Browser.Dom as Dom
 import Browser.Events
 import Browser.Navigation as Nav
 import Chess
@@ -172,6 +173,11 @@ type alias Model =
     , creating : Bool
     , creatingBot : Maybe Int
     , localGames : List Api.Summary
+
+    -- The pages (from 0) open in the home page's two lists of games.
+    , gamesPage : Int
+    , localPage : Int
+    , gamesLoading : Bool
     , online : Bool
 
     -- Whether there are video calls here, and the one this page is in.
@@ -393,6 +399,9 @@ init flags url key =
             , creating = False
             , creatingBot = Nothing
             , localGames = []
+            , gamesPage = 0
+            , localPage = 0
+            , gamesLoading = False
             , online = flags.online
             , calls = flags.calls
             , call = Nothing
@@ -506,6 +515,10 @@ type Msg
     | CreateBot Int
     | StartLocal Int Time.Posix
     | GotLocalGames D.Value
+    | GamesPage Int
+    | GotMoreGames Int (Result String ( List Api.Summary, Int ))
+    | LocalPage Int
+    | NoOp
     | NetStatus Bool
     | ToggleCoach
     | ToggleCoachHelp
@@ -608,8 +621,11 @@ update msg model =
         Tick t ->
             ( { model | now = Time.posixToMillis t }, Cmd.none )
 
-        GotMe (Ok me) ->
+        GotMe (Ok fresh) ->
             let
+                me =
+                    keepOlder model.me fresh
+
                 play =
                     model.play
                         |> Maybe.map
@@ -627,6 +643,8 @@ update msg model =
             in
             { model
                 | me = Just me
+                , gamesPage = clampPage (List.length me.games) model.gamesPage
+                , gamesLoading = False
                 , loadError = Nothing
                 , play = play
                 , account =
@@ -710,6 +728,67 @@ update msg model =
               else
                 Cmd.none
             )
+
+        GamesPage page ->
+            case model.me of
+                Just me ->
+                    let
+                        loaded =
+                            List.length me.games
+                    in
+                    if model.gamesLoading then
+                        ( model, Cmd.none )
+
+                    else if loaded < me.total && (page + 1) * gamesPerPage > loaded then
+                        ( { model | gamesLoading = True }, Api.moreGames loaded (GotMoreGames page) )
+
+                    else
+                        ( { model | gamesPage = clampPage loaded page }, toTop "your-games" )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        GotMoreGames page (Ok ( more, total )) ->
+            case ( model.gamesLoading, model.me ) of
+                ( True, Just me ) ->
+                    let
+                        -- A game finished or started meanwhile moves the rest along.
+                        new =
+                            more |> List.filter (\g -> not (List.any (\h -> h.id == g.id) me.games))
+
+                        games =
+                            me.games ++ new
+                    in
+                    ( { model
+                        | me =
+                            Just
+                                { me
+                                    | games = games
+                                    , total =
+                                        if List.isEmpty new then
+                                            List.length games
+
+                                        else
+                                            max total (List.length games)
+                                }
+                        , gamesLoading = False
+                        , gamesPage = clampPage (List.length games) page
+                      }
+                    , toTop "your-games"
+                    )
+
+                _ ->
+                    -- The list was loaded afresh since.
+                    ( model, Cmd.none )
+
+        GotMoreGames _ (Err e) ->
+            toast e { model | gamesLoading = False }
+
+        LocalPage page ->
+            ( { model | localPage = page }, toTop "local-games" )
+
+        NoOp ->
+            ( model, Cmd.none )
 
         NetStatus up ->
             ( { model | online = up }
@@ -3383,12 +3462,17 @@ viewLocalGames model =
         text ""
 
     else
-        section [ class "games rise rise-3" ]
+        let
+            page =
+                clampPage (List.length games) model.localPage
+        in
+        section [ class "games rise rise-3", A.id "local-games" ]
             [ div [ class "games-head" ]
                 [ h2 [] [ text "On this device" ]
                 , span [ class "muted" ] [ text "Played offline" ]
                 ]
-            , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary model.pieces i g )) games)
+            , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary model.pieces i g )) (onPage page games))
+            , viewPager LocalPage False page (List.length games)
             ]
 
 
@@ -3425,13 +3509,103 @@ viewServerGamesOnline model =
                     ]
 
             else
-                section [ class "games rise rise-3" ]
+                section [ class "games rise rise-3", A.id "your-games" ]
                     [ div [ class "games-head" ]
                         [ h2 [] [ text "Your games" ]
-                        , span [ class "muted" ] [ text (String.fromInt (List.length me.games) ++ " games") ]
+                        , span [ class "muted" ] [ text (countGames me.total) ]
                         ]
-                    , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary model.pieces i g )) me.games)
+                    , Keyed.node "div" [ class "game-grid" ] (List.indexedMap (\i g -> ( g.id, viewSummary model.pieces i g )) (onPage model.gamesPage me.games))
+                    , viewPager GamesPage model.gamesLoading model.gamesPage me.total
                     ]
+
+
+countGames : Int -> String
+countGames n =
+    if n == 1 then
+        "1 game"
+
+    else
+        String.fromInt n ++ " games"
+
+
+gamesPerPage : Int
+gamesPerPage =
+    8
+
+
+onPage : Int -> List a -> List a
+onPage page =
+    List.drop (page * gamesPerPage) >> List.take gamesPerPage
+
+
+pagesFor : Int -> Int
+pagesFor count =
+    max 1 ((count + gamesPerPage - 1) // gamesPerPage)
+
+
+{-| The nearest page there is, when the list has got shorter.
+-}
+clampPage : Int -> Int -> Int
+clampPage count =
+    clamp 0 (pagesFor count - 1)
+
+
+{-| A fresh list only has the first games. Keep the older ones already here, so
+coming back from one of them finds its page again.
+-}
+keepOlder : Maybe Api.Me -> Api.Me -> Api.Me
+keepOlder before fresh =
+    case before of
+        Just old ->
+            if old.player.id == fresh.player.id && List.length fresh.games < fresh.total then
+                { fresh
+                    | games =
+                        old.games
+                            |> List.drop (List.length fresh.games)
+                            |> List.filter (\g -> not (List.any (\h -> h.id == g.id) fresh.games))
+                            |> List.append fresh.games
+                            |> List.take fresh.total
+                }
+
+            else
+                fresh
+
+        Nothing ->
+            fresh
+
+
+{-| Newer and older games, when there's more than a page of them.
+-}
+viewPager : (Int -> Msg) -> Bool -> Int -> Int -> Html Msg
+viewPager go loading page count =
+    if pagesFor count == 1 then
+        text ""
+
+    else
+        nav [ class "pager", A.attribute "aria-label" "Pages of games" ]
+            [ button [ class "btn btn-ghost", E.onClick (go (page - 1)), A.disabled (page == 0 || loading) ] [ text "← Newer" ]
+            , span [ class "muted", A.attribute "aria-live" "polite" ]
+                [ text (String.fromInt (page + 1) ++ " of " ++ String.fromInt (pagesFor count)) ]
+            , button [ class "btn btn-ghost", E.onClick (go (page + 1)), A.disabled (page + 1 >= pagesFor count || loading) ] [ text "Older →" ]
+            ]
+
+
+{-| Back up to a list's heading if it's scrolled off, so a new page is read from its start.
+-}
+toTop : String -> Cmd Msg
+toTop id =
+    Task.map2
+        (\e v ->
+            if e.element.y < v.viewport.y then
+                Dom.setViewport v.viewport.x (max 0 (e.element.y - 80))
+
+            else
+                Task.succeed ()
+        )
+        (Dom.getElement id)
+        Dom.getViewport
+        |> Task.andThen identity
+        |> Task.attempt (\_ -> NoOp)
 
 
 viewSummary : String -> Int -> Api.Summary -> Html Msg
@@ -6002,7 +6176,7 @@ viewAccount model =
                                         "Your claimed name"
 
                                      else
-                                        "Guest in this browser · " ++ String.fromInt (List.length me.games) ++ " games"
+                                        "Guest in this browser · " ++ countGames me.total
                                     )
                                 ]
                             ]

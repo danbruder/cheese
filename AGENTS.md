@@ -68,7 +68,7 @@ Offline (`local/`, `static/local.js`, `static/sw.js`):
   drops it and remembers local id -> server id for old links.
 - `static/sw.js`: service worker (served at `/sw.js`) caching the app,
   wasm, pieces and fonts; pages network-first, assets cache-first.
-- `store.rs`: saving/loading games, the games list, coach notes (SQLite).
+- `store.rs`: saving/loading games, the games list (sent in parts: `me`, then `games` with an offset), coach notes (SQLite).
   Kept out of `game.rs`/`coach.rs` so those build for the browser too.
 - `db.rs` + `src/migrations/`: SQLite pools (one writer, readers, WAL) and
   versioned migrations.

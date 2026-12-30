@@ -338,6 +338,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   text-align: center;
 }
 .game-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.pager { display: flex; justify-content: center; align-items: center; gap: 16px; margin-top: 18px; }
 .game-card {
   display: flex; gap: 14px; align-items: center;
   padding: 12px;

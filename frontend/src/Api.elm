@@ -46,6 +46,7 @@ module Api exposing
     , isOffline
     , gameDecoder
     , me
+    , moreGames
     , serverMsgDecoder
     , prefsJson
     , setName
@@ -86,9 +87,12 @@ type alias Prefs =
     }
 
 
+{-| `games` is the first of them, `total` how many there are (`moreGames` has the rest).
+-}
 type alias Me =
     { player : Player
     , games : List Summary
+    , total : Int
     }
 
 
@@ -643,7 +647,16 @@ playerField =
 
 me : (Result String Me -> msg) -> Cmd msg
 me =
-    rpc "me" (E.object []) (D.map2 Me playerField (D.field "games" (D.list summaryDecoder)))
+    rpc "me" (E.object []) (D.map3 Me playerField (D.field "games" (D.list summaryDecoder)) (D.field "total" D.int))
+
+
+{-| Your games from `offset` on, and how many there are in all.
+-}
+moreGames : Int -> (Result String ( List Summary, Int ) -> msg) -> Cmd msg
+moreGames offset =
+    rpc "games"
+        (E.object [ ( "offset", E.int offset ) ])
+        (D.map2 Tuple.pair (D.field "games" (D.list summaryDecoder)) (D.field "total" D.int))
 
 
 setName : String -> (Result String Player -> msg) -> Cmd msg

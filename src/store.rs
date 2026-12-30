@@ -102,8 +102,18 @@ impl Game {
     }
 }
 
-/// A player's games, newest first, as the home page lists them.
-pub fn list_for(conn: &Connection, player: i64, limit: i64) -> Result<Vec<Value>> {
+/// How many games `list_for` has for a player in all.
+pub fn count_for(conn: &Connection, player: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM games g
+         WHERE (g.white_id = ?1 OR g.black_id = ?1) AND NOT (g.status = 'over' AND g.result = '*')",
+        [player],
+        |r| r.get(0),
+    )?)
+}
+
+/// A player's games, newest first, as the home page lists them, from `offset` on.
+pub fn list_for(conn: &Connection, player: i64, limit: i64, offset: i64) -> Result<Vec<Value>> {
     let mut st = conn.prepare(
         "SELECT g.id, g.status, g.result, g.reason, g.base_ms, g.inc_ms, g.moves, g.updated_at,
                 g.white_id, w.name, g.black_id, b.name
@@ -111,10 +121,10 @@ pub fn list_for(conn: &Connection, player: i64, limit: i64) -> Result<Vec<Value>
          LEFT JOIN players w ON w.id = g.white_id
          LEFT JOIN players b ON b.id = g.black_id
          WHERE (g.white_id = ?1 OR g.black_id = ?1) AND NOT (g.status = 'over' AND g.result = '*')
-         ORDER BY CASE g.status WHEN 'active' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, g.updated_at DESC
-         LIMIT ?2",
+         ORDER BY CASE g.status WHEN 'active' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, g.updated_at DESC, g.id
+         LIMIT ?2 OFFSET ?3",
     )?;
-    let rows = st.query_map(params![player, limit], |r| {
+    let rows = st.query_map(params![player, limit, offset], |r| {
         let white_id: Option<i64> = r.get(8)?;
         let moves: String = r.get(6)?;
         let list: Vec<String> = moves.split_whitespace().map(String::from).collect();
@@ -186,9 +196,30 @@ mod tests {
         assert_eq!(back.pos.moves, vec!["e2e4"]);
         assert_eq!(back.tc, g.tc);
         assert_eq!(back.status, Status::Active);
-        let list = list_for(&conn, b.id, 10).unwrap();
+        let list = list_for(&conn, b.id, 10, 0).unwrap();
         assert_eq!(list[0]["you"], "black");
         assert_eq!(list[0]["plies"], 1);
     }
 
+    #[test]
+    fn lists_games_in_parts() {
+        let db = crate::db::Db::temp();
+        let conn = db.write();
+        let (a, _) = crate::players::create_guest(&conn).unwrap();
+        let (b, _) = crate::players::create_guest(&conn).unwrap();
+        for _ in 0..5 {
+            Game::new(a.id, Side::White, TimeControl::parse("3+2").unwrap()).save(&conn).unwrap();
+        }
+        let mut ids: Vec<String> = vec![];
+        for offset in [0, 2, 4] {
+            let part = list_for(&conn, a.id, 2, offset).unwrap();
+            ids.extend(part.iter().map(|g| g["id"].as_str().unwrap().to_string()));
+        }
+        assert_eq!(ids.len(), 5);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 5);
+        assert_eq!(count_for(&conn, a.id).unwrap(), 5);
+        assert_eq!(count_for(&conn, b.id).unwrap(), 0);
+    }
 }

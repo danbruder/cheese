@@ -281,15 +281,32 @@ fn parse<T: serde::de::DeserializeOwned>(body: &Value) -> Result<T> {
     serde_json::from_value(body.clone()).map_err(|e| oops(format!("bad request: {e}")))
 }
 
+/// How many of your games are sent at once; the home page asks for more as it needs them.
+const GAMES_PART: i64 = 48;
+
+#[derive(Deserialize)]
+struct GamesIn {
+    offset: i64,
+}
+
 pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> Result<Value> {
     let me = ctx.player.id;
     match method {
         "me" => {
             let conn = app.db.read();
-            let games = store::list_for(&conn, me, 50)?;
+            let games = store::list_for(&conn, me, GAMES_PART, 0)?;
+            let total = store::count_for(&conn, me)?;
             drop(conn);
             let _ = players::touch(&app.db.write(), me);
-            Ok(json!({"player": player_json(&ctx.player), "games": games}))
+            Ok(json!({"player": player_json(&ctx.player), "games": games, "total": total}))
+        }
+        "games" => {
+            let b: GamesIn = parse(body)?;
+            let conn = app.db.read();
+            Ok(json!({
+                "games": store::list_for(&conn, me, GAMES_PART, b.offset.max(0))?,
+                "total": store::count_for(&conn, me)?,
+            }))
         }
         "setName" => {
             let b: NameIn = parse(body)?;
