@@ -255,6 +255,9 @@ type alias PlayState =
 
     -- How many chat messages had come when the chat was last open.
     , chatSeen : Int
+
+    -- Your messages the server hasn't said it got.
+    , unsent : List String
     }
 
 
@@ -286,6 +289,7 @@ newPlay id name =
     , hintAsked = Nothing
     , coachHelp = False
     , chatSeen = 0
+    , unsent = []
     }
 
 
@@ -799,6 +803,12 @@ update msg model =
                                 |> mapFree dropDraft
                     in
                     toast p cleared
+
+                Ok (Api.Notice text) ->
+                    toast text (mapPlay (\p -> { p | joining = False }) model |> mapFree dropDraft)
+
+                Ok (Api.Unsent texts) ->
+                    ( mapPlay (\p -> { p | unsent = texts }) model, Cmd.none )
 
                 Err _ ->
                     ( model, checkVersion () )
@@ -1791,6 +1801,10 @@ receive g at p model =
                 _ ->
                     p.toast
 
+        -- Your move is still on its way (a snapshot from before it got there).
+        waiting =
+            p.sent /= Nothing && prev /= Nothing && newMoves == prevMoves && g.status == Active
+
         p2 =
             { p
                 | game = Just g
@@ -1802,9 +1816,24 @@ receive g at p model =
                     else
                         p.chatSeen
                 , receivedAt = at
-                , optimistic = Nothing
-                , sent = Nothing
-                , animate = moved && not dropped
+                , optimistic =
+                    if waiting then
+                        p.optimistic
+
+                    else
+                        Nothing
+                , sent =
+                    if waiting then
+                        p.sent
+
+                    else
+                        Nothing
+                , animate =
+                    if waiting then
+                        p.animate
+
+                    else
+                        moved && not dropped
                 , selected = stillSelected
                 , joining = False
                 , typingUntil =
@@ -2071,7 +2100,7 @@ sendMove uci dropped p g =
                 "move"
     in
     ( { p | optimistic = Just after, sent = Just ( uci, dropped ), selected = Nothing, drag = Nothing, animate = not dropped }
-    , Cmd.batch [ wsSend (JE.object [ ( "type", JE.string "move" ), ( "uci", JE.string uci ) ]), sound s ]
+    , Cmd.batch [ wsSend (JE.object [ ( "type", JE.string "move" ), ( "uci", JE.string uci ), ( "ply", JE.int (List.length g.moves) ) ]), sound s ]
     )
 
 
@@ -3578,7 +3607,16 @@ viewPlay model rawPlay =
                             text ""
 
                           else
-                            div [ class "reconnecting" ] [ span [ class "spinner" ] [], text "Reconnecting…" ]
+                            div [ class "reconnecting" ]
+                                [ span [ class "spinner" ] []
+                                , text
+                                    (if p.optimistic /= Nothing then
+                                        "Reconnecting to send your move…"
+
+                                     else
+                                        "Reconnecting…"
+                                    )
+                                ]
                         ]
                     , playerBar model p g bottomSide caps
                     ]
@@ -3650,8 +3688,9 @@ remaining model p c side =
             else
                 c.black
 
+        -- Offline, a move you made hasn't stopped your clock.
         sentPending =
-            p.optimistic /= Nothing
+            p.optimistic /= Nothing && p.connected
     in
     if c.running == Just side && not sentPending then
         base - max 0 (model.now - p.receivedAt)
@@ -4706,7 +4745,7 @@ viewChat open now p g =
             [ foldHead "Chat" "chat-log" True ToggleChat Nothing
             , Keyed.node "div"
                 [ class "chat-log", A.id "chat-log", A.attribute "aria-live" "polite" ]
-                ((if List.isEmpty g.chat && p.typingUntil <= now then
+                ((if List.isEmpty g.chat && List.isEmpty p.unsent && p.typingUntil <= now then
                     [ ( "empty", div [ class "chat-empty" ] [ text
                                 (if g.you == Nothing then
                                     "Say hi to the players"
@@ -4743,6 +4782,20 @@ viewChat open now p g =
                         )
                         g.chat
                  )
+                    ++ List.indexedMap
+                        (\i t ->
+                            ( "unsent-" ++ String.fromInt i
+                            , div [ class "msg mine unsent" ]
+                                [ span [ class "msg-text" ] [ text t ]
+                                , if p.connected then
+                                    text ""
+
+                                  else
+                                    span [ class "msg-wait" ] [ text "Waiting to send" ]
+                                ]
+                            )
+                        )
+                        p.unsent
                     ++ (if p.typingUntil > now then
                             [ ( "typing"
                               , div [ class "msg typing", A.attribute "aria-label" "typing" ]

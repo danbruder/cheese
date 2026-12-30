@@ -22,11 +22,13 @@ pub fn clean(text: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-pub fn post(conn: &Connection, game: &str, player: i64, text: &str) -> Result<()> {
+/// `key` is the page's own id for the message: the same one again (the page
+/// didn't hear that it got here) changes nothing.
+pub fn post(conn: &Connection, game: &str, player: i64, text: &str, key: Option<&str>) -> Result<()> {
     let body = clean(text)?;
     conn.execute(
-        "INSERT INTO chat_messages (game_id, player_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![game, player, body, now()],
+        "INSERT INTO chat_messages (game_id, player_id, body, created_at, key) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+        params![game, player, body, now(), key],
     )?;
     Ok(())
 }
@@ -75,10 +77,10 @@ mod tests {
         let mut g = crate::game::Game::new(a.id, crate::chess::Side::White, None);
         g.join(b.id).unwrap();
         g.save(&conn).unwrap();
-        assert!(post(&conn, &g.id, a.id, "   ").is_err());
-        assert!(post(&conn, &g.id, a.id, &"x".repeat(301)).is_err());
-        post(&conn, &g.id, a.id, " good luck! ").unwrap();
-        post(&conn, &g.id, b.id, "you too").unwrap();
+        assert!(post(&conn, &g.id, a.id, "   ", None).is_err());
+        assert!(post(&conn, &g.id, a.id, &"x".repeat(301), None).is_err());
+        post(&conn, &g.id, a.id, " good luck! ", None).unwrap();
+        post(&conn, &g.id, b.id, "you too", None).unwrap();
         let msgs = recent(&conn, &g.id, Some(b.id), g.white, g.black).unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["text"], "good luck!");

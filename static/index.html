@@ -105,56 +105,136 @@
         });
       }
 
+      // ---- Connections. On a bad network a socket can die without closing,
+      // so a page that hears nothing for `quiet` ms asks for a pong, and gives
+      // up on the socket if nothing at all comes back within `patience`.
+      var patience = 8000; // longer after each time that fails, for slow links
+      function connection(path, quiet, on) {
+        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + path);
+        var c = { up: false }, over = false, began = Date.now(), heard = began, ticked = began, asked = 0, wait = 0;
+        function end() {
+          if (over) return false;
+          over = true;
+          c.up = false;
+          clearInterval(beat);
+          s.close();
+          return true;
+        }
+        function lost() { if (end()) on.down(); }
+        function silent() { patience = Math.min(patience * 1.5, 30000); lost(); }
+        function expect(ms) { asked = Date.now(); wait = ms; }
+        function ping(ms) { expect(ms); s.send('{"type":"ping"}'); }
+        var beat = setInterval(function () {
+          var now = Date.now(), slept = now - ticked > 5000;
+          ticked = now;
+          if (!c.up) {
+            if (slept) began = now;
+            else if (now - began > Math.max(patience, 10000)) silent();
+          } else if (slept) ping(patience); // an answer may be waiting in line
+          else if (asked) { if (now - asked > wait) silent(); }
+          else if (now - heard >= quiet) ping(patience);
+        }, 1000);
+        s.onopen = function () { if (over) return; c.up = true; heard = Date.now(); on.up(); };
+        s.onmessage = function (e) {
+          if (over) return;
+          if (asked) patience = 8000;
+          asked = 0;
+          heard = Date.now();
+          var msg;
+          try { msg = JSON.parse(e.data); } catch (err) { return; }
+          if (msg.type !== "pong") on.message(msg);
+        };
+        s.onclose = lost;
+        // `answered`: the server always replies to this one.
+        c.send = function (msg, answered) { s.send(JSON.stringify(msg)); if (answered && !asked) expect(patience); };
+        // The network may have changed. One that's still opening starts over, as
+        // it may be stuck (and browsers open one socket to a host at a time).
+        c.check = function () { if (c.up) ping(4000); else lost(); };
+        c.close = end;
+        return c;
+      }
+
       // ---- The game socket, reconnecting with backoff.
       var socket = null, wanted = null, retry = 0, timer = null;
       function connect() {
-        if (!wanted) return;
-        var id = wanted;
-        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + encodeURIComponent(id));
-        socket = s;
-        s.onopen = function () { retry = 0; app.ports.wsStatus.send(true); checkVersion(); };
-        s.onmessage = function (e) {
-          try { app.ports.wsMessage.send(JSON.parse(e.data)); } catch (err) {}
-          scrollMoves();
-        };
-        s.onclose = function () {
-          if (socket !== s) return;
-          socket = null;
-          app.ports.wsStatus.send(false);
-          if (wanted === id) {
+        clearTimeout(timer);
+        if (!wanted || socket) return;
+        socket = connection("/ws/" + encodeURIComponent(wanted), 5000, {
+          up: function () {
+            retry = 0;
+            app.ports.wsStatus.send(true);
+            unsent.forEach(function (m) { socket.send(m, true); });
+            checkVersion();
+          },
+          message: function (msg) {
+            if (msg.type === "ack") setUnsent(unsent.filter(function (m) { return m.key !== msg.key; }));
+            else app.ports.wsMessage.send(msg);
+            scrollMoves();
+          },
+          down: function () {
+            socket = null;
+            app.ports.wsStatus.send(false);
             retry = Math.min(retry + 1, 6);
             timer = setTimeout(connect, [250, 500, 1000, 2000, 4000, 6000][retry - 1]);
           }
-        };
+        });
       }
+      function disconnect() {
+        clearTimeout(timer);
+        if (socket) { socket.close(); socket = null; }
+      }
+
+      // Moves and chat the server hasn't said it got. They go again on every
+      // reconnect (it ignores ones it has), and outlive a reload of the page.
+      var unsent = [];
+      function unsentAt() { return "cheese-unsent-" + wanted; }
+      function setUnsent(list) {
+        unsent = list;
+        try {
+          if (list.length) sessionStorage.setItem(unsentAt(), JSON.stringify(list));
+          else sessionStorage.removeItem(unsentAt());
+        } catch (e) {}
+        app.ports.wsMessage.send({ type: "unsent", chat: list.filter(function (m) { return m.type === "chat"; }).map(function (m) { return m.text; }) });
+      }
+      function loadUnsent() {
+        var kept = null;
+        try { kept = JSON.parse(sessionStorage.getItem(unsentAt()) || "null"); } catch (e) {}
+        if (Array.isArray(kept) && kept.length) setUnsent(kept);
+        else unsent = [];
+      }
+
       // ---- The live socket, open on every page: it says you're online, and
       // brings your friends, who's around and invites to play.
       var liveFor = null, live = null, liveRetry = 0, liveTimer = null;
       function connectLive() {
         clearTimeout(liveTimer);
         if (liveFor === null || live) return;
-        var s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/live");
-        live = s;
-        s.onopen = function () { liveRetry = 0; checkVersion(); };
-        s.onmessage = function (e) {
-          if (live !== s) return;
-          try { app.ports.liveMessage.send(JSON.parse(e.data)); } catch (err) {}
-        };
-        s.onclose = function () {
-          if (live !== s) return;
-          live = null;
-          liveRetry = Math.min(liveRetry + 1, 6);
-          liveTimer = setTimeout(connectLive, [500, 1000, 2000, 5000, 10000, 20000][liveRetry - 1]);
-        };
+        live = connection("/live", 20000, {
+          up: function () { liveRetry = 0; checkVersion(); },
+          message: function (msg) { app.ports.liveMessage.send(msg); },
+          down: function () {
+            live = null;
+            liveRetry = Math.min(liveRetry + 1, 6);
+            liveTimer = setTimeout(connectLive, [500, 1000, 2000, 5000, 10000, 20000][liveRetry - 1]);
+          }
+        });
       }
       // The cookie says who you are, so a new player needs a new socket.
       app.ports.liveAs.subscribe(function (id) {
         liveFor = id;
-        if (live) { var old = live; live = null; old.close(); }
+        if (live) { live.close(); live = null; }
         connectLive();
       });
-      addEventListener("online", connectLive);
-      document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") connectLive(); });
+      // Phones drop sockets in the background, and changing networks strands
+      // them: reconnect at once, or check that what's open still works.
+      function recheck() {
+        if (live) live.check(); else connectLive();
+        retry = 0;
+        if (socket) socket.check(); else connect();
+      }
+      addEventListener("online", recheck);
+      addEventListener("offline", recheck);
+      document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") recheck(); });
 
       // Games against the computer on this device (ids "local-…") play
       // through the same ports, with no connection (static/local.js).
@@ -165,28 +245,34 @@
       addEventListener("offline", function () { app.ports.netStatus.send(false); });
       app.ports.wsOpen.subscribe(function (id) {
         wanted = id;
-        clearTimeout(timer);
-        if (socket) { var old = socket; socket = null; old.close(); }
+        disconnect();
         if (localOpen && !local.isLocal(id)) local.close();
         localOpen = !!(local && local.isLocal(id));
         if (localOpen) { wanted = null; local.open(id); return; }
+        loadUnsent();
         connect();
       });
       app.ports.wsClose.subscribe(function () {
         if (local) local.close();
         localOpen = false;
         wanted = null;
-        clearTimeout(timer);
-        if (socket) { var old = socket; socket = null; old.close(); }
+        disconnect();
       });
       app.ports.wsSend.subscribe(function (msg) {
         if (localOpen) { local.send(msg); return; }
-        if (socket && socket.readyState === 1) socket.send(JSON.stringify(msg));
-        else app.ports.wsMessage.send({ type: "error", message: "Still connecting. Try that again in a second." });
-      });
-      // Phones drop sockets in the background: reconnect on return.
-      document.addEventListener("visibilitychange", function () {
-        if (document.visibilityState === "visible" && wanted && !socket) { clearTimeout(timer); retry = 0; connect(); }
+        var up = socket && socket.up, moves = msg.type === "move";
+        if (moves || msg.type === "chat") {
+          msg.key = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+          // One move at a time: a new one is instead of any still waiting.
+          setUnsent(unsent.filter(function (m) { return !(moves && m.type === "move"); }).concat([msg]));
+          if (up) socket.send(msg, true);
+          scrollMoves();
+          return;
+        }
+        // The move you're taking back mustn't be sent again.
+        if (msg.type === "takeBack") setUnsent(unsent.filter(function (m) { return m.type !== "move"; }));
+        if (up) socket.send(msg);
+        else if (msg.type !== "typing" && msg.type !== "call") app.ports.wsMessage.send({ type: "notice", message: "Still connecting. Try that again in a second." });
       });
 
       // ---- Video calls, by Piper's embed.js: a bubble by the board, a strip

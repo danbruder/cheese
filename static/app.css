@@ -776,6 +776,8 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 }
 .msg.mine { align-self: flex-end; border-radius: 14px 14px 4px 14px; background: var(--gold); color: var(--gold-ink); }
 .msg-name { font-size: 0.72rem; font-weight: 700; color: var(--muted); }
+.msg.unsent { opacity: 0.6; animation: none; }
+.msg-wait { font-size: 0.72rem; justify-self: end; }
 .chat-form { display: flex; gap: 6px; }
 .chat-form input { min-height: 40px; border-radius: 999px; padding: 0 16px; }
 .chat-send {

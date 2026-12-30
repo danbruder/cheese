@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 use crate::chat;
+use crate::chess::Side;
 use crate::coach;
 use crate::db::{now_ms, Db};
 use crate::util::oops;
@@ -50,13 +51,23 @@ pub struct Hub {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
     Join,
-    Move { uci: String },
+    /// `ply` is how many moves the game had when the page made this one, so a
+    /// move sent again after a dropped connection is played only once.
+    Move {
+        uci: String,
+        #[serde(default)]
+        ply: Option<usize>,
+    },
     Resign,
     Abort,
     OfferDraw,
     DeclineDraw,
     Rematch,
-    Chat { text: String },
+    Chat {
+        text: String,
+        #[serde(default)]
+        key: Option<String>,
+    },
     Typing,
     /// You're in the video call now, or out of it.
     Call { on: bool },
@@ -252,7 +263,7 @@ impl Hub {
             }
             return Ok(());
         }
-        if let Action::Chat { text } = &action {
+        if let Action::Chat { text, key } = &action {
             let id = {
                 let g = room.game.lock().unwrap();
                 if g.status == Status::Waiting && g.side_of(player).is_none() {
@@ -260,7 +271,7 @@ impl Hub {
                 }
                 g.id.clone()
             };
-            chat::post(&self.db.write(), &id, player, text)?;
+            chat::post(&self.db.write(), &id, player, text, key.as_deref())?;
             let _ = room.tx.send(());
             return Ok(());
         }
@@ -268,7 +279,7 @@ impl Hub {
             return self.hint(room, player);
         }
         let review = match &action {
-            Action::Move { uci } => Some(uci.clone()),
+            Action::Move { uci, .. } => Some(uci.clone()),
             _ => None,
         };
         let now = now_ms();
@@ -277,6 +288,15 @@ impl Hub {
         let started_or_ended;
         {
             let mut g = room.game.lock().unwrap();
+            if let Action::Move { uci, ply: Some(ply) } = &action {
+                if *ply != g.pos.moves.len() {
+                    let side = if ply % 2 == 0 { Side::White } else { Side::Black };
+                    if g.side_of(player) == Some(side) && g.pos.moves.get(*ply) == Some(uci) {
+                        return Ok(()); // it got here the first time
+                    }
+                    return Err(oops("The game moved on before that move got through."));
+                }
+            }
             let before = g.clone();
             let action_kind = match action {
                 Action::OfferDraw => Kind::OfferDraw,
@@ -285,7 +305,7 @@ impl Hub {
             };
             let res = match action {
                 Action::Join => g.join(player).map(|_| ()),
-                Action::Move { uci } => g.play(player, &uci, now),
+                Action::Move { uci, .. } => g.play(player, &uci, now),
                 Action::Resign => g.resign(player, now),
                 Action::Abort => g.abort(player),
                 Action::OfferDraw => g.offer_draw(player, now),
@@ -530,8 +550,37 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chess::Side;
     use crate::game::TimeControl;
+
+    #[tokio::test]
+    async fn sent_again_counts_once() {
+        let db = Db::temp();
+        let hub = Hub::new(db.clone(), Presence::default());
+        let (a, b) = {
+            let c = db.write();
+            (players::create_guest(&c).unwrap().0.id, players::create_guest(&c).unwrap().0.id)
+        };
+        let mut g = Game::new(a, Side::White, None);
+        g.join(b).unwrap();
+        let room = hub.create(g).unwrap();
+        let mv = |uci: &str, ply| Action::Move { uci: uci.into(), ply: Some(ply) };
+        let moves = || room.game.lock().unwrap().pos.moves.clone();
+        hub.act(&room, a, mv("g1f3", 0)).unwrap();
+        hub.act(&room, a, mv("g1f3", 0)).unwrap();
+        hub.act(&room, b, mv("g8f6", 1)).unwrap();
+        // Late, after the reply, when it's legal to move that side again.
+        hub.act(&room, a, mv("g1f3", 0)).unwrap();
+        assert!(hub.act(&room, a, mv("e2e4", 0)).is_err(), "made in an older position");
+        assert!(hub.act(&room, b, mv("g1f3", 0)).is_err(), "someone else's move");
+        assert_eq!(moves(), ["g1f3", "g8f6"]);
+
+        let say = |key: &str| Action::Chat { text: "hi".into(), key: Some(key.into()) };
+        for key in ["k1", "k1", "k2"] {
+            hub.act(&room, a, say(key)).unwrap();
+        }
+        hub.act(&room, b, say("k1")).unwrap();
+        assert_eq!(hub.view(&room, Some(a))["chat"].as_array().unwrap().len(), 3);
+    }
 
     #[tokio::test]
     async fn flag_falls_on_its_own() {
@@ -545,8 +594,8 @@ mod tests {
         g.join(b).unwrap();
         let room = hub.create(g).unwrap();
         let mut rx = room.tx.subscribe();
-        hub.act(&room, a, Action::Move { uci: "e2e4".into() }).unwrap();
-        hub.act(&room, b, Action::Move { uci: "e7e5".into() }).unwrap();
+        hub.act(&room, a, Action::Move { uci: "e2e4".into(), ply: None }).unwrap();
+        hub.act(&room, b, Action::Move { uci: "e7e5".into(), ply: None }).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 rx.recv().await.unwrap();
@@ -591,7 +640,7 @@ mod tests {
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), wait_for(1)).await.expect("computer opened");
         let reply = room.game.lock().unwrap().pos.legal_moves()[0].clone();
-        hub.act(&room, me, Action::Move { uci: reply }).unwrap();
+        hub.act(&room, me, Action::Move { uci: reply, ply: None }).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), wait_for(3)).await.expect("computer answered");
         let _ = rx.try_recv();
         // Loaded again from the database, it still knows who the computer is.
@@ -641,7 +690,7 @@ mod tests {
         // On your turn the coach grades every move.
         until(Box::new(|v| v["ranks"]["ply"] == 0 && v["ranks"]["moves"]["e2e4"].is_u64())).await;
         assert!(hub.view(&room, None)["ranks"].is_null(), "only for the coached player");
-        hub.act(&room, me, Action::Move { uci: "e2e4".into() }).unwrap();
+        hub.act(&room, me, Action::Move { uci: "e2e4".into(), ply: None }).unwrap();
         until(Box::new(|v| v["ranks"]["ply"] == 2)).await;
         until(Box::new(|v| v["notes"].as_array().unwrap().len() == 1 && v["moves"].as_array().unwrap().len() == 2)).await;
         let v = hub.view(&room, Some(me));

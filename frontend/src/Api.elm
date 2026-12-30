@@ -317,6 +317,10 @@ type ServerMsg
     | BoardState Board
     | Typing String
     | Problem String
+      -- From the page itself: something it couldn't send, and the chat
+      -- messages still on their way.
+    | Notice String
+    | Unsent (List String)
 
 
 
@@ -560,6 +564,12 @@ serverMsgDecoder =
 
                     "typing" ->
                         D.map Typing (D.field "side" D.string)
+
+                    "notice" ->
+                        D.map Notice (D.field "message" D.string)
+
+                    "unsent" ->
+                        D.map Unsent (D.field "chat" (D.list D.string))
 
                     _ ->
                         D.map Problem (D.oneOf [ D.field "message" D.string, D.succeed "Something went wrong." ])

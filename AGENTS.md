@@ -80,6 +80,11 @@ Frontend (`frontend/src/`):
   (tested in `frontend/tests`).
 - `static/index.html`: ports (socket with reconnect, sounds, copy/share,
   version polling) and the board pointer tagging (`cheeseX/Y`, the pointer as a fraction of the board).
+- Bad connections (`static/index.html`): `connection` pings the server when a
+  socket goes quiet and reconnects if nothing comes back. Moves and chat wait
+  in `unsent` (sessionStorage) until the server's `ack`, and go again on every
+  reconnect; a move's `ply` and a message's `key` make that harmless. Other
+  actions, and Cheese Board edits, aren't kept: they fail with a notice.
 - `static/app.css` is the whole design system. Its last section makes room
   for a call, from what Piper's `embed.js` sets on `<html>`: `data-piper`,
   `--piper-top`, `--piper-right`. A call must never cover the board.

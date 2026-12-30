@@ -32,8 +32,11 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream::SplitSink, SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::sync::broadcast::error::TryRecvError;
+use tokio::time::Instant;
 
 use crate::api::Ctx;
 use crate::app::App;
@@ -150,6 +153,22 @@ fn same_site(headers: &HeaderMap) -> bool {
     origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) == Some(host)
 }
 
+/// How often a socket is pinged. A laptop that goes to sleep or a phone that
+/// loses its signal never closes its sockets: after `SILENCE` without even a
+/// pong, its player isn't here any more.
+const PING: Duration = Duration::from_secs(10);
+const SILENCE: Duration = Duration::from_secs(30);
+
+/// Pages can't see those pings, so to check their side of the connection they
+/// send `PAGE_PING` and expect `PAGE_PONG` (static/index.html).
+const PAGE_PING: &str = r#"{"type":"ping"}"#;
+const PAGE_PONG: &str = r#"{"type":"pong"}"#;
+
+/// Sends to a socket. False when it's gone, or takes nothing for a while.
+async fn say(tx: &mut SplitSink<WebSocket, Message>, msg: impl Into<Message>) -> bool {
+    matches!(tokio::time::timeout(Duration::from_secs(10), tx.send(msg.into())).await, Ok(Ok(())))
+}
+
 /// Every open page keeps one of these. It counts the player as online and
 /// sends `api::live_view` whenever it changes. The page only listens.
 async fn live(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
@@ -163,13 +182,6 @@ async fn live(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpgr
 }
 
 async fn live_loop(app: App, me: i64, socket: WebSocket) {
-    use std::time::Duration;
-    use tokio::time::Instant;
-    /// A laptop that goes to sleep never closes its sockets: after this long
-    /// without even a pong, its player isn't online any more.
-    const SILENCE: Duration = Duration::from_secs(30);
-    const PING: Duration = Duration::from_secs(10);
-
     let (mut tx, mut rx) = socket.split();
     let mut pulse = app.presence.subscribe();
     let _here = app.presence.arrive(me);
@@ -180,7 +192,7 @@ async fn live_loop(app: App, me: i64, socket: WebSocket) {
         pulse.borrow_and_update();
         match api::live_view(&app, me).map(|v| v.to_string()) {
             Ok(v) if v != last => {
-                if tx.send(Message::Text(v.clone().into())).await.is_err() {
+                if !say(&mut tx, v.clone()).await {
                     return;
                 }
                 last = v;
@@ -192,8 +204,11 @@ async fn live_loop(app: App, me: i64, socket: WebSocket) {
         loop {
             tokio::select! {
                 msg = rx.next() => {
-                    let Some(Ok(_)) = msg else { return };
+                    let Some(Ok(msg)) = msg else { return };
                     seen = Instant::now();
+                    if matches!(&msg, Message::Text(t) if t.as_str() == PAGE_PING) && !say(&mut tx, PAGE_PONG).await {
+                        return;
+                    }
                 }
                 changed = pulse.changed() => {
                     if changed.is_err() {
@@ -204,8 +219,7 @@ async fn live_loop(app: App, me: i64, socket: WebSocket) {
                     break;
                 }
                 _ = ping.tick() => {
-                    let sent = tokio::time::timeout(Duration::from_secs(5), tx.send(Message::Ping(Bytes::new()))).await;
-                    if seen.elapsed() > SILENCE || !matches!(sent, Ok(Ok(()))) {
+                    if seen.elapsed() > SILENCE || !say(&mut tx, Message::Ping(Bytes::new())).await {
                         return;
                     }
                 }
@@ -215,7 +229,9 @@ async fn live_loop(app: App, me: i64, socket: WebSocket) {
 }
 
 /// One socket per open game page. The server sends `{"type":"state"}`
-/// snapshots; the page sends actions (`hub::Action`).
+/// snapshots; the page sends actions (`hub::Action`). One with a `key` is
+/// answered `{"type":"ack","key":…}` once it's dealt with; until then the page
+/// keeps it, and sends it again when it reconnects.
 async fn ws(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     if !same_site(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -243,14 +259,21 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
     let mut typing = room.typing.subscribe();
     app.hub.connect(&room, player);
     let state = |app: &App| json!({"type": "state", "game": app.hub.view(&room, player)}).to_string();
-    let every = std::time::Duration::from_secs(25);
-    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-    if tx.send(Message::Text(state(&app).into())).await.is_ok() {
-        loop {
+    let mut ping = tokio::time::interval_at(Instant::now() + PING, PING);
+    let mut seen = Instant::now();
+    if say(&mut tx, state(&app)).await {
+        'open: loop {
             tokio::select! {
                 msg = rx.next() => {
                     let Some(Ok(msg)) = msg else { break };
+                    seen = Instant::now();
                     let Message::Text(text) = msg else { continue };
+                    if text.as_str() == PAGE_PING {
+                        if !say(&mut tx, PAGE_PONG).await {
+                            break;
+                        }
+                        continue;
+                    }
                     let reply = match (player, serde_json::from_str::<hub::Action>(&text)) {
                         (None, _) => Some("Reload the page to play.".to_string()),
                         (_, Err(_)) => Some("That didn't make sense to the server.".to_string()),
@@ -266,11 +289,28 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
                             }
                         }),
                     };
-                    if let Some(message) = reply {
-                        // Send the truth back too, so a refused move snaps back.
-                        let err = json!({"type": "error", "message": message}).to_string();
-                        if tx.send(Message::Text(err.into())).await.is_err() || tx.send(Message::Text(state(&app).into())).await.is_err() {
-                            break;
+                    #[derive(serde::Deserialize)]
+                    struct Keyed {
+                        key: String,
+                    }
+                    let key = serde_json::from_str::<Keyed>(&text).ok().map(|k| k.key);
+                    let mut out = vec![];
+                    if let Some(message) = &reply {
+                        out.push(json!({"type": "error", "message": message}).to_string());
+                    }
+                    if reply.is_some() || key.is_some() {
+                        // The truth goes first, so a refused move snaps back
+                        // and an ack never comes before what it's for. It
+                        // stands in for any snapshots already due.
+                        while !matches!(changes.try_recv(), Err(TryRecvError::Empty | TryRecvError::Closed)) {}
+                        out.push(state(&app));
+                    }
+                    if let Some(key) = key {
+                        out.push(json!({"type": "ack", "key": key}).to_string());
+                    }
+                    for m in out {
+                        if !say(&mut tx, m).await {
+                            break 'open;
                         }
                     }
                 }
@@ -278,7 +318,7 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
                     if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                         break;
                     }
-                    if tx.send(Message::Text(state(&app).into())).await.is_err() {
+                    if !say(&mut tx, state(&app)).await {
                         break;
                     }
                 }
@@ -290,13 +330,13 @@ async fn play(app: App, room: std::sync::Arc<hub::Room>, player: Option<i64>, so
                     };
                     if let Some(side) = side {
                         let msg = json!({"type": "typing", "side": side.name()}).to_string();
-                        if tx.send(Message::Text(msg.into())).await.is_err() {
+                        if !say(&mut tx, msg).await {
                             break;
                         }
                     }
                 }
                 _ = ping.tick() => {
-                    if tx.send(Message::Ping(Bytes::new())).await.is_err() {
+                    if seen.elapsed() > SILENCE || !say(&mut tx, Message::Ping(Bytes::new())).await {
                         break;
                     }
                 }
@@ -335,19 +375,24 @@ async fn board_loop(app: App, id: String, player: Option<i64>, socket: WebSocket
         }
         .to_string()
     };
-    let every = std::time::Duration::from_secs(25);
-    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    let mut ping = tokio::time::interval_at(Instant::now() + PING, PING);
+    let mut seen = Instant::now();
     let mut out = vec![Message::Text(state().into())];
     'open: loop {
         for m in out.drain(..) {
-            if tx.send(m).await.is_err() {
+            if !say(&mut tx, m).await {
                 break 'open;
             }
         }
         tokio::select! {
             msg = rx.next() => {
                 let Some(Ok(msg)) = msg else { break };
+                seen = Instant::now();
                 let Message::Text(text) = msg else { continue };
+                if text.as_str() == PAGE_PING {
+                    out.push(PAGE_PONG.into());
+                    continue;
+                }
                 let failed = match (player, serde_json::from_str::<boards::Action>(&text)) {
                     (None, _) => Some("Reload the page first.".to_string()),
                     (_, Err(_)) => Some("That didn't make sense to the server.".to_string()),
@@ -365,7 +410,12 @@ async fn board_loop(app: App, id: String, player: Option<i64>, socket: WebSocket
                 }
                 out.push(Message::Text(state().into()));
             }
-            _ = ping.tick() => out.push(Message::Ping(Bytes::new())),
+            _ = ping.tick() => {
+                if seen.elapsed() > SILENCE {
+                    break;
+                }
+                out.push(Message::Ping(Bytes::new()));
+            }
         }
     }
     app.boards.leave(&room, player);
@@ -808,6 +858,56 @@ mod tests {
         assert_eq!(theirs["setups"], json!([]));
         let (_, _, v) = send(&app, rpc_req("deleteSetup", json!({"id": v["setups"][0]["id"]}), Some(&ann))).await;
         assert_eq!(v["setups"], json!([]));
+    }
+
+    /// A page on a bad connection: its ping is answered, and what it sends
+    /// again after reconnecting is acked but counts once.
+    #[tokio::test]
+    async fn pings_and_acks() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
+        let app = app();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(std::future::IntoFuture::into_future(axum::serve(listener, router(app.clone()))));
+        let (_, h, _) = send(&app, rpc_req("setName", json!({"name": "Ann"}), None)).await;
+        let ann = cookie_of(&h);
+        let me = Ctx::peek(&app, &HeaderMap::from_iter([(header::COOKIE, ann.parse().unwrap())])).unwrap().id;
+        let bo = players::create_guest(&app.db.write()).unwrap().0.id;
+        let mut g = game::Game::new(me, chess::Side::White, None);
+        g.join(bo).unwrap();
+        let id = g.id.clone();
+        g.save(&app.db.write()).unwrap();
+        for path in ["/live".to_string(), format!("/ws/{id}"), format!("/ws/{id}")] {
+            let mut req = format!("ws://{addr}{path}").into_client_request().unwrap();
+            req.headers_mut().insert("cookie", ann.parse().unwrap());
+            let mut ws = tokio_tungstenite::connect_async(req).await.unwrap().0;
+            let mut say = vec![PAGE_PING.to_string()];
+            let mut want = vec![json!({"type": "pong"})];
+            if path != "/live" {
+                say.push(json!({"type": "move", "uci": "e2e4", "ply": 0, "key": "a"}).to_string());
+                say.push(json!({"type": "chat", "text": "hi", "key": "b"}).to_string());
+                want.extend([json!({"type": "ack", "key": "a"}), json!({"type": "ack", "key": "b"})]);
+            }
+            for m in say {
+                ws.send(M::Text(m.into())).await.unwrap();
+            }
+            let mut last = Value::Null;
+            for w in want {
+                loop {
+                    let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("in time").unwrap().unwrap();
+                    let M::Text(t) = m else { continue };
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    assert_ne!(v["type"], "error", "{v}");
+                    if v == w {
+                        break;
+                    }
+                    last = v;
+                }
+            }
+            if path != "/live" {
+                assert_eq!((last["game"]["moves"].as_array().unwrap().len(), last["game"]["chat"].as_array().unwrap().len()), (1, 1));
+            }
+        }
     }
 
     /// Friends by link, seeing each other online, and starting a game.
