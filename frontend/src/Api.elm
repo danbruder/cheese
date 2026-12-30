@@ -13,6 +13,7 @@ module Api exposing
     , Me
     , Note
     , Player
+    , Prefs
     , Score
     , Seat
     , ServerMsg(..)
@@ -37,7 +38,9 @@ module Api exposing
     , gameDecoder
     , me
     , serverMsgDecoder
+    , prefsJson
     , setName
+    , setPrefs
     , signIn
     , signOut
     , summaryDecoder
@@ -58,6 +61,19 @@ type alias Player =
     , name : String
     , email : Maybe String
     , claimed : Bool
+    , prefs : Maybe Prefs
+    }
+
+
+{-| How you like the app set up: `coach` for new games against the computer,
+`coachHelp` for the coach's "Show moves", and whether the moves and chat
+panels are open.
+-}
+type alias Prefs =
+    { coach : Bool
+    , coachHelp : Bool
+    , moves : Bool
+    , chat : Bool
     }
 
 
@@ -280,6 +296,7 @@ playerDecoder =
         |> field "name" D.string
         |> maybe "email" D.string
         |> field "claimed" D.bool
+        |> maybe "prefs" prefsDecoder
 
 
 tcDecoder : Decoder ( Int, Int )
@@ -521,6 +538,30 @@ me =
 setName : String -> (Result String Player -> msg) -> Cmd msg
 setName name =
     rpc "setName" (E.object [ ( "name", E.string name ) ]) playerField
+
+
+prefsDecoder : Decoder Prefs
+prefsDecoder =
+    D.map4 Prefs
+        (D.field "coach" D.bool)
+        (D.field "coachHelp" D.bool)
+        (D.field "moves" D.bool)
+        (D.field "chat" D.bool)
+
+
+prefsJson : Prefs -> E.Value
+prefsJson p =
+    E.object
+        [ ( "coach", E.bool p.coach )
+        , ( "coachHelp", E.bool p.coachHelp )
+        , ( "moves", E.bool p.moves )
+        , ( "chat", E.bool p.chat )
+        ]
+
+
+setPrefs : Prefs -> (Result String () -> msg) -> Cmd msg
+setPrefs p =
+    rpc "setPrefs" (prefsJson p) (D.succeed ())
 
 
 {-| A new game. With a level, the computer takes the other seat.

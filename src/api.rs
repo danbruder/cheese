@@ -110,7 +110,7 @@ fn friends_changed(app: &App, me: i64, them: i64) {
 }
 
 fn player_json(p: &Player) -> Value {
-    json!({"id": p.id, "name": p.name, "email": p.email, "claimed": p.claimed()})
+    json!({"id": p.id, "name": p.name, "email": p.email, "claimed": p.claimed(), "prefs": p.prefs})
 }
 
 #[derive(Deserialize)]
@@ -276,6 +276,11 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             ctx.player.name = name;
             app.hub_rename(me);
             Ok(json!({"player": player_json(&ctx.player)}))
+        }
+        "setPrefs" => {
+            let b: players::Prefs = parse(body)?;
+            players::set_prefs(&app.db.write(), me, &b)?;
+            Ok(json!({}))
         }
         "suggestName" => Ok(json!({"name": players::suggested_name()})),
         "createGame" => {

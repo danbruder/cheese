@@ -57,7 +57,9 @@ port checkVersion : () -> Cmd msg
 port savePieces : String -> Cmd msg
 
 
-port saveCoachHelp : Bool -> Cmd msg
+{-| Remembers your preferences in this browser: `{ prefs, unsaved }`.
+-}
+port savePrefs : JE.Value -> Cmd msg
 
 
 {-| A game against the computer on this device (no connection needed).
@@ -110,7 +112,7 @@ main =
 
 
 type alias Flags =
-    { origin : String, pieces : String, online : Bool, coachHelp : Bool, calls : Bool }
+    { origin : String, pieces : String, online : Bool, prefs : Api.Prefs, prefsUnsaved : Bool, calls : Bool }
 
 
 type Route
@@ -150,8 +152,11 @@ type alias Model =
     , editingName : Bool
     , clock : String
     , color : String
-    , coach : Bool
-    , coachHelp : Bool
+    , prefs : Api.Prefs
+
+    -- Changed here, and the server doesn't have it yet.
+    , prefsUnsaved : Bool
+    , prefsSending : Bool
     , creating : Bool
     , creatingBot : Maybe Int
     , localGames : List Api.Summary
@@ -234,6 +239,9 @@ type alias PlayState =
     , arrow : Maybe ( Int, String )
     , hintAsked : Maybe Int
     , coachHelp : Bool
+
+    -- How many chat messages had come when the chat was last open.
+    , chatSeen : Int
     }
 
 
@@ -264,6 +272,7 @@ newPlay id name =
     , arrow = Nothing
     , hintAsked = Nothing
     , coachHelp = False
+    , chatSeen = 0
     }
 
 
@@ -293,14 +302,15 @@ init flags url key =
             , editingName = False
             , clock = "none"
             , color = "random"
-            , coach = True
+            , prefs = flags.prefs
+            , prefsUnsaved = flags.prefsUnsaved
+            , prefsSending = False
             , creating = False
             , creatingBot = Nothing
             , localGames = []
             , online = flags.online
             , calls = flags.calls
             , call = Nothing
-            , coachHelp = flags.coachHelp
             , play = Nothing
             , account = emptyAccount
             , leaderboard = Nothing
@@ -409,6 +419,9 @@ type Msg
     | NetStatus Bool
     | ToggleCoach
     | ToggleCoachHelp
+    | ToggleMoves
+    | ToggleChat
+    | PrefsSaved Api.Prefs (Result String ())
     | AskHint
     | TakeBack
     | ShowArrow Int String
@@ -504,18 +517,19 @@ update msg model =
                 a =
                     model.account
             in
-            goLive me.player.id
-                { model
-                    | me = Just me
-                    , loadError = Nothing
-                    , play = play
-                    , account =
-                        if model.me == Nothing && a.name == "" then
-                            { a | name = me.player.name }
+            { model
+                | me = Just me
+                , loadError = Nothing
+                , play = play
+                , account =
+                    if model.me == Nothing && a.name == "" then
+                        { a | name = me.player.name }
 
-                        else
-                            a
-                }
+                    else
+                        a
+            }
+                |> goLive me.player.id
+                |> andThen (syncPrefs me.player.prefs)
 
         GotMe (Err e) ->
             ( { model | loadError = Just e }, Cmd.none )
@@ -553,7 +567,7 @@ update msg model =
                 ( { model | creating = True }, Task.perform (StartLocal level) Time.now )
 
             else
-                ( { model | creating = True, creatingBot = Just level }, Api.createGame { clock = model.clock, color = model.color, level = Just level, coach = model.coach } Created )
+                ( { model | creating = True, creatingBot = Just level }, Api.createGame { clock = model.clock, color = model.color, level = Just level, coach = model.prefs.coach } Created )
 
         StartLocal level t ->
             let
@@ -567,7 +581,7 @@ update msg model =
                         [ ( "id", JE.string id )
                         , ( "level", JE.int level )
                         , ( "color", JE.string model.color )
-                        , ( "coach", JE.bool model.coach )
+                        , ( "coach", JE.bool model.prefs.coach )
                         , ( "name", JE.string (myName model) )
                         ]
                     )
@@ -599,26 +613,31 @@ update msg model =
             )
 
         ToggleCoach ->
-            ( { model | coach = not model.coach }, Cmd.none )
+            changePrefs (\p -> { p | coach = not p.coach }) model
 
         ToggleCoachHelp ->
+            changePrefs (\p -> { p | coachHelp = not p.coachHelp }) model
+
+        ToggleMoves ->
+            changePrefs (\p -> { p | moves = not p.moves }) model
+
+        ToggleChat ->
+            changePrefs (\p -> { p | chat = not p.chat }) (mapPlay seenChat model)
+
+        PrefsSaved sent result ->
             let
-                on =
-                    not model.coachHelp
-
                 m =
-                    { model | coachHelp = on }
+                    { model | prefsSending = False }
             in
-            case m.play of
-                Just p ->
-                    let
-                        ( p2, cmd ) =
-                            autoHint m p
-                    in
-                    ( { m | play = Just p2 }, Cmd.batch [ saveCoachHelp on, cmd ] )
+            if result /= Ok () then
+                -- Still unsaved: goes up with the next `me`.
+                ( m, Cmd.none )
 
-                Nothing ->
-                    ( m, saveCoachHelp on )
+            else if sent == m.prefs then
+                keepPrefs { m | prefsUnsaved = False }
+
+            else
+                sendPrefs m
 
         AskHint ->
             withPlay model
@@ -924,7 +943,15 @@ update msg model =
                         SigningIn ->
                             "Welcome back, " ++ p.name ++ ". Your games from this browser are in your account now."
             in
-            ( setPlayer p { model | account = { a | busy = False, password = "", done = Just done } }, Cmd.batch [ Api.me GotMe, Api.leaderboard GotLeaderboard ] )
+            ( setPlayer p
+                { model
+                    | account = { a | busy = False, password = "", done = Just done }
+
+                    -- Signing in: the account's preferences win over this browser's.
+                    , prefsUnsaved = model.prefsUnsaved && (a.mode == Claiming || p.prefs == Nothing)
+                }
+            , Cmd.batch [ Api.me GotMe, Api.leaderboard GotLeaderboard ]
+            )
 
         AccountDone (Err e) ->
             let
@@ -1123,6 +1150,81 @@ offline model =
 myName : Model -> String
 myName model =
     model.me |> Maybe.map (.player >> .name) |> Maybe.withDefault ""
+
+
+andThen : (Model -> ( Model, Cmd Msg )) -> ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
+andThen f ( model, cmd ) =
+    let
+        ( m, more ) =
+            f model
+    in
+    ( m, Cmd.batch [ cmd, more ] )
+
+
+{-| You changed a preference: use it, and keep it here and on the server.
+-}
+changePrefs : (Api.Prefs -> Api.Prefs) -> Model -> ( Model, Cmd Msg )
+changePrefs f model =
+    usePrefs (f model.prefs) { model | prefsUnsaved = True }
+        |> andThen sendPrefs
+
+
+{-| The server's copy arrived. It wins, unless this browser has a change that
+never reached the server (made offline, say).
+-}
+syncPrefs : Maybe Api.Prefs -> Model -> ( Model, Cmd Msg )
+syncPrefs theirs model =
+    if model.prefsUnsaved then
+        sendPrefs model
+
+    else
+        case theirs of
+            Just p ->
+                if p == model.prefs then
+                    ( model, Cmd.none )
+
+                else
+                    usePrefs p model
+
+            Nothing ->
+                ( model, Cmd.none )
+
+
+usePrefs : Api.Prefs -> Model -> ( Model, Cmd Msg )
+usePrefs prefs model =
+    let
+        m =
+            { model | prefs = prefs }
+    in
+    (case m.play of
+        Just p ->
+            autoHint m p |> Tuple.mapFirst (\p2 -> { m | play = Just p2 })
+
+        Nothing ->
+            ( m, Cmd.none )
+    )
+        |> andThen keepPrefs
+
+
+keepPrefs : Model -> ( Model, Cmd Msg )
+keepPrefs model =
+    ( model, savePrefs (JE.object [ ( "prefs", Api.prefsJson model.prefs ), ( "unsaved", JE.bool model.prefsUnsaved ) ]) )
+
+
+{-| One at a time, so quick changes can't arrive out of order.
+-}
+sendPrefs : Model -> ( Model, Cmd Msg )
+sendPrefs model =
+    if model.prefsSending then
+        ( model, Cmd.none )
+
+    else
+        ( { model | prefsSending = True }, Api.setPrefs model.prefs (PrefsSaved model.prefs) )
+
+
+seenChat : PlayState -> PlayState
+seenChat p =
+    { p | chatSeen = p.game |> Maybe.map (.chat >> List.length) |> Maybe.withDefault 0 }
 
 
 setPlayer : Api.Player -> Model -> Model
@@ -1443,6 +1545,12 @@ receive g at p model =
             { p
                 | game = Just g
                 , toast = newToast
+                , chatSeen =
+                    if model.prefs.chat || prev == Nothing then
+                        List.length g.chat
+
+                    else
+                        p.chatSeen
                 , receivedAt = at
                 , optimistic = Nothing
                 , sent = Nothing
@@ -1548,7 +1656,7 @@ autoHint model p =
 
 helping : Model -> Game -> Bool
 helping model g =
-    model.coachHelp && g.coached
+    model.prefs.coachHelp && g.coached
 
 
 {-| The play state as the views see it: with the coach's help on, the hint
@@ -2397,11 +2505,11 @@ viewNewGame model =
                         )
                 )
             , button
-                [ classList [ ( "coach-toggle", True ), ( "on", model.coach ) ]
+                [ classList [ ( "coach-toggle", True ), ( "on", model.prefs.coach ) ]
                 , E.onClick ToggleCoach
                 , A.attribute "role" "switch"
                 , A.attribute "aria-checked"
-                    (if model.coach then
+                    (if model.prefs.coach then
                         "true"
 
                      else
@@ -3706,7 +3814,13 @@ viewPanel model p g =
         ( line, tone ) =
             statusLine p g
     in
-    aside [ class "panel" ]
+    aside
+        [ classList
+            [ ( "panel", True )
+            , ( "moves-closed", not model.prefs.moves )
+            , ( "chat-closed", not model.prefs.chat || not (hasChat g) )
+            ]
+        ]
         [ div [ class "panel-head" ]
             [ div [ class ("status status-" ++ tone) ] [ span [ class "status-dot" ] [], text line ]
             , div [ class "panel-meta" ]
@@ -3741,7 +3855,14 @@ viewPanel model p g =
 
           else
             text ""
-        , viewMoves p g
+        , section [ class "fold fold-moves" ]
+            [ foldHead "Moves" "moves" model.prefs.moves ToggleMoves (List.head (List.reverse g.sans) |> Maybe.map (\san -> span [ class "fold-note" ] [ text san ]))
+            , if model.prefs.moves then
+                viewMoves p g
+
+              else
+                text ""
+            ]
         , div [ class "nav-row" ]
             [ navBtn "⏮" "First move" (ViewPly (Just 0)) (List.isEmpty g.moves || p.viewing == Just 0)
             , navBtn "‹" "Previous move" (Step -1) (List.isEmpty g.moves || p.viewing == Just 0)
@@ -3751,18 +3872,70 @@ viewPanel model p g =
             , navBtn "♞" "Change pieces" TogglePieces False
             ]
         , viewActions p g
-        , viewChat now p g
+        , viewChat model.prefs.chat now p g
         ]
 
 
-viewChat : Int -> PlayState -> Game -> Html Msg
-viewChat now p g =
-    if (g.you == Nothing && List.isEmpty g.chat) || vsComputer g then
+{-| A panel's title, which opens and closes it. `note` shows while closed.
+-}
+foldHead : String -> String -> Bool -> Msg -> Maybe (Html Msg) -> Html Msg
+foldHead title id open msg note =
+    button
+        ([ classList [ ( "fold-head", True ), ( "open", open ) ]
+         , E.onClick msg
+         , A.attribute "aria-expanded"
+            (if open then
+                "true"
+
+             else
+                "false"
+            )
+         ]
+            ++ (if open then
+                    [ A.attribute "aria-controls" id ]
+
+                else
+                    []
+               )
+        )
+        [ span [ class "fold-title" ] [ text title ]
+        , if open then
+            text ""
+
+          else
+            Maybe.withDefault (text "") note
+        , span [ class "fold-arrow", A.attribute "aria-hidden" "true" ] []
+        ]
+
+
+hasChat : Game -> Bool
+hasChat g =
+    not ((g.you == Nothing && List.isEmpty g.chat) || vsComputer g)
+
+
+viewChat : Bool -> Int -> PlayState -> Game -> Html Msg
+viewChat open now p g =
+    let
+        unread =
+            List.drop p.chatSeen g.chat |> List.filter (not << .mine) |> List.length
+    in
+    if not (hasChat g) then
         text ""
+
+    else if not open then
+        section [ class "chat" ]
+            [ foldHead "Chat" "chat-log" False ToggleChat <|
+                if unread > 0 then
+                    Just (span [ class "fold-new" ] [ text (String.fromInt unread ++ " new") ])
+
+                else
+                    Nothing
+            ]
 
     else
         section [ class "chat" ]
-            [ Keyed.node "div"
+            [ foldHead "Chat" "chat-log" True ToggleChat Nothing
+            , Keyed.node "div"
                 [ class "chat-log", A.id "chat-log", A.attribute "aria-live" "polite" ]
                 ((if List.isEmpty g.chat && p.typingUntil <= now then
                     [ ( "empty", div [ class "chat-empty" ] [ text "Say hi to your opponent" ] ) ]

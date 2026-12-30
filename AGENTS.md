@@ -21,6 +21,10 @@ Backend (`src/`):
   by claimed name (`searchNames`, `askFriend`), by friend link (`/f/{code}`,
   friends at once) or by asking someone you've played. An invite is a waiting game with `invited_id`; it shows on the
   friend's pages while whoever sent it has that game open.
+- Preferences (`players::Prefs`: coach switches, open panels) live in the
+  browser's localStorage and on the player (`setPrefs`; part of `player` in
+  the JSON). The server's copy wins unless the browser has an unsent change;
+  signing in takes the account's. `Main.elm`: `changePrefs`, `syncPrefs`.
 - `leaderboard.rs`: share of finished games against people each claimed
   name has won (`/leaderboard`), and your own for the account page.
 - `presence.rs`: who has a page open (`/live` socket, one per page), and the

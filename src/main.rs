@@ -582,6 +582,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preferences_follow_the_account() {
+        let app = app();
+        let prefs = |coach: bool| json!({"coach": coach, "coachHelp": false, "moves": true, "chat": false});
+        let (_, h, v) = send(&app, rpc_req("me", json!({}), None)).await;
+        let c = cookie_of(&h);
+        assert_eq!(v["player"]["prefs"], Value::Null);
+        assert_eq!(send(&app, rpc_req("setPrefs", json!({"coach": 1}), Some(&c))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&app, rpc_req("setPrefs", prefs(false), Some(&c))).await.0, StatusCode::OK);
+        let (_, _, v) = send(&app, rpc_req("me", json!({}), Some(&c))).await;
+        assert_eq!(v["player"]["prefs"], prefs(false));
+        let login = json!({"name": "Dan", "password": "hunter22"});
+        send(&app, rpc_req("claim", login.clone(), Some(&c))).await;
+
+        // Another browser, set up differently as a guest: the account's win.
+        let (_, h, _) = send(&app, rpc_req("setPrefs", prefs(true), None)).await;
+        let (_, _, v) = send(&app, rpc_req("signIn", login, Some(&cookie_of(&h)))).await;
+        assert_eq!(v["player"]["prefs"], prefs(false));
+
+        // An account that never chose takes the guest's.
+        let login = json!({"name": "Ann", "password": "hunter22"});
+        send(&app, rpc_req("claim", login.clone(), None)).await;
+        let (_, h, _) = send(&app, rpc_req("setPrefs", prefs(true), None)).await;
+        let (_, _, v) = send(&app, rpc_req("signIn", login, Some(&cookie_of(&h)))).await;
+        assert_eq!(v["player"]["prefs"], prefs(true));
+    }
+
+    #[tokio::test]
     async fn offline_games_upload_once_and_only_if_legal() {
         let app = app();
         let (_, h, _) = send(&app, rpc_req("me", json!({}), None)).await;

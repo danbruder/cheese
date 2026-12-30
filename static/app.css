@@ -692,6 +692,39 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .moves-empty { margin: auto; padding: 24px; text-align: center; color: var(--faint); font-size: 0.9rem; }
 .moves-end { overflow-anchor: auto; height: 1px; }
 
+/* The moves and chat panels fold away under their titles. */
+.fold-moves { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.fold-head {
+  flex: none;
+  display: flex; align-items: center; gap: 10px;
+  width: calc(100% + 12px); min-height: 36px;
+  margin: -4px -6px; padding: 0 8px 0 6px;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--muted);
+  transition: background 0.15s, color 0.15s;
+}
+.fold-head:hover { background: var(--surface-2); color: var(--text); }
+.fold-title { font-size: 0.85rem; font-weight: 700; }
+.fold-note { font-size: 0.85rem; font-weight: 600; color: var(--faint); }
+.fold-new { padding: 1px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; background: var(--gold); color: var(--gold-ink); }
+.fold-arrow {
+  flex: none; margin-left: auto; margin-right: 3px;
+  width: 8px; height: 8px;
+  border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+  transition: transform 0.2s;
+}
+.fold-head.open .fold-arrow { transform: translateY(-2px) rotate(45deg); }
+.panel.moves-closed .fold-moves { flex: none; }
+.panel.moves-closed.chat-closed { height: auto; min-height: 0; }
+/* With the moves away, an open chat takes their room (beside the board,
+   where the panel's height is fixed). */
+@media (min-width: 981px) {
+  .panel.moves-closed:not(.chat-closed) .chat { flex: 1; min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .panel.moves-closed:not(.chat-closed) .chat-log { height: auto; min-height: 150px; }
+}
+
 .nav-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .nav-btn {
   min-height: 40px;
@@ -1162,6 +1195,7 @@ html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 
 @media (max-width: 1240px) {
   html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 60px), calc(100dvh - 230px), 640px); grid-template-columns: 1fr; justify-items: center; }
   html[data-piper="split"] .panel { width: var(--board); height: auto; min-height: 0; }
+  html[data-piper="split"] .panel.moves-closed:not(.chat-closed) .chat-log { height: 150px; }
 }
 /* On a phone the call sits where the top bar was, and the board shrinks if
    it must, so both players and the whole board stay in view. */

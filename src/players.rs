@@ -8,7 +8,7 @@
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::now;
 use crate::util::{oops, random_u32, sha256, token};
@@ -21,6 +21,22 @@ pub struct Player {
     pub email: Option<String>,
     /// The claimed name folded for comparing (`key_of`), once it's claimed.
     pub key: Option<String>,
+    /// None until they change something.
+    pub prefs: Option<Prefs>,
+}
+
+/// How someone likes the app set up. The page keeps a copy in the browser;
+/// this one follows them when they sign in somewhere else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prefs {
+    /// New games against the computer are coached.
+    pub coach: bool,
+    /// The coach shows the best move and ranks your options ("Show moves").
+    pub coach_help: bool,
+    /// The moves and chat panels are open.
+    pub moves: bool,
+    pub chat: bool,
 }
 
 impl Player {
@@ -41,17 +57,17 @@ pub fn suggested_name() -> String {
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Player> {
-    Ok(Player { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, key: r.get(3)? })
+    Ok(Player { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, key: r.get(3)?, prefs: r.get::<_, Option<String>>(4)?.and_then(|s| serde_json::from_str(&s).ok()) })
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Player>> {
-    Ok(conn.query_row("SELECT id, name, email, name_key FROM players WHERE id = ?1", [id], row).optional()?)
+    Ok(conn.query_row("SELECT id, name, email, name_key, prefs FROM players WHERE id = ?1", [id], row).optional()?)
 }
 
 pub fn by_token(conn: &Connection, token: &str) -> Result<Option<Player>> {
     Ok(conn
         .query_row(
-            "SELECT p.id, p.name, p.email, p.name_key FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.token_hash = ?1",
+            "SELECT p.id, p.name, p.email, p.name_key, p.prefs FROM sessions s JOIN players p ON p.id = s.player_id WHERE s.token_hash = ?1",
             [sha256(token)],
             row,
         )
@@ -93,7 +109,7 @@ pub fn create_guest(conn: &Connection) -> Result<(Player, String)> {
     conn.execute("INSERT INTO players (name, created_at, seen_at) VALUES (?1, ?2, ?2)", params![name, now])?;
     let id = conn.last_insert_rowid();
     let t = new_session(conn, id)?;
-    Ok((Player { id, name, email: None, key: None }, t))
+    Ok((Player { id, name, email: None, key: None, prefs: None }, t))
 }
 
 /// Names are one word: letters (any language), digits and - _ ' . only.
@@ -142,6 +158,11 @@ pub fn rename(conn: &Connection, id: i64, name: &str) -> Result<String> {
         params![name, key_of(&name), id],
     )?;
     Ok(name)
+}
+
+pub fn set_prefs(conn: &Connection, id: i64, prefs: &Prefs) -> Result<()> {
+    conn.execute("UPDATE players SET prefs = ?1 WHERE id = ?2", params![serde_json::to_string(prefs)?, id])?;
+    Ok(())
 }
 
 /// Accounts claimed with an email, before names were unique, get their name.
@@ -267,6 +288,11 @@ fn merge(conn: &Connection, guest: i64, into: i64) -> Result<()> {
     )?;
     conn.execute("UPDATE games SET creator_id = ?2 WHERE creator_id = ?1", params![guest, into])?;
     crate::friends::merge(conn, guest, into)?;
+    // The account's own preferences win over the guest's.
+    conn.execute(
+        "UPDATE players SET prefs = COALESCE(prefs, (SELECT prefs FROM players WHERE id = ?1)) WHERE id = ?2",
+        params![guest, into],
+    )?;
     conn.execute("UPDATE players SET merged_into = ?2 WHERE id = ?1", params![guest, into])?;
     conn.execute("DELETE FROM sessions WHERE player_id = ?1", [guest])?;
     Ok(())

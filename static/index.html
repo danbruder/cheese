@@ -34,12 +34,24 @@
     addEventListener("DOMContentLoaded", function () {
       var savedPieces = "classic";
       try { savedPieces = localStorage.getItem("cheese-pieces") || "classic"; } catch (e) {}
-      var coachHelp = true;
-      try { coachHelp = localStorage.getItem("cheese-coach-help") !== "off"; } catch (e) {}
+      // Preferences: this browser's copy, so they hold from the first paint and
+      // offline. `unsaved` means the server hasn't got the latest yet.
+      var prefs = { coach: true, coachHelp: true, moves: true, chat: true }, prefsUnsaved = false;
+      try {
+        var kept = JSON.parse(localStorage.getItem("cheese-prefs") || "null");
+        if (kept) {
+          for (var k in prefs) if (typeof kept.prefs[k] === "boolean") prefs[k] = kept.prefs[k];
+          prefsUnsaved = kept.unsaved === true;
+        } else if (localStorage.getItem("cheese-coach-help") === "off") { // from before 2026-12-30
+          prefs.coachHelp = false;
+          prefsUnsaved = true;
+        }
+      } catch (e) {}
       var PIPER = document.querySelector('meta[name="piper"]').content;
-      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false, coachHelp: coachHelp, calls: !!PIPER } });
-      app.ports.saveCoachHelp.subscribe(function (on) {
-        try { localStorage.setItem("cheese-coach-help", on ? "on" : "off"); } catch (e) {}
+      var app = Elm.Main.init({ flags: { origin: location.origin, pieces: savedPieces, online: navigator.onLine !== false, prefs: prefs, prefsUnsaved: prefsUnsaved, calls: !!PIPER } });
+      app.ports.savePrefs.subscribe(function (p) {
+        try { localStorage.setItem("cheese-prefs", JSON.stringify(p)); } catch (e) {}
+        scrollMoves(); // a panel that just opened starts at its newest line
       });
       app.ports.savePieces.subscribe(function (set) {
         try { localStorage.setItem("cheese-pieces", set); } catch (e) {}
