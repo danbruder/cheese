@@ -657,6 +657,7 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .status-them .status-dot, .status-watch .status-dot { background: var(--blue); }
 .status-past .status-dot { background: var(--blue); }
 .status-over .status-dot { background: var(--muted); }
+.status-check .status-dot { background: #ff5a42; box-shadow: 0 0 0 4px rgba(255, 90, 66, 0.22); }
 
 .offer {
   display: grid; gap: 10px;

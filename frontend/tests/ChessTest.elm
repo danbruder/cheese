@@ -107,6 +107,55 @@ suite =
                         [ "QQQQKQQQnQQQQQQQ" ++ String.repeat 20 "." ++ "k" ++ String.repeat 27 "."
                         , start
                         ]
+        , test "check and checkmate anywhere, with no turns" <|
+            \_ ->
+                let
+                    of_ =
+                        Chess.boardOf >> Chess.alarm Nothing
+
+                    -- Black's king is boxed in by its own pawns.
+                    backRank more =
+                        of_ ([ ( "g1", 'K' ), ( "e8", 'R' ), ( "g8", 'k' ), ( "f7", 'p' ), ( "g7", 'p' ), ( "h7", 'p' ) ] ++ more)
+                in
+                [ Chess.alarm Nothing start
+                , of_ []
+                , backRank []
+                , backRank [ ( "a4", 'b' ) ]
+                , backRank [ ( "g6", 'n' ) ]
+                , backRank [ ( "a4", 'b' ), ( "d7", 'P' ) ]
+                , of_ [ ( "e4", 'K' ), ( "d5", 'p' ) ]
+                , of_ [ ( "e4", 'K' ), ( "d3", 'p' ) ]
+                , of_ [ ( "a1", 'K' ), ( "b2", 'q' ), ( "c3", 'k' ) ]
+                , of_ [ ( "a1", 'K' ), ( "b2", 'q' ) ]
+                , of_ [ ( "e1", 'K' ), ( "e2", 'k' ) ]
+                , of_ [ ( "h8", 'k' ), ( "g8", 'r' ), ( "g7", 'p' ), ( "h7", 'p' ), ( "f7", 'N' ) ]
+                , of_ [ ( "a1", 'R' ), ( "a8", 'k' ), ( "h8", 'k' ) ]
+                ]
+                    |> Expect.equal
+                        [ Nothing
+                        , Nothing
+                        , Just (Chess.Checkmate "black")
+                        , Just (Chess.Check "black")
+                        , Just (Chess.Check "black")
+                        , Just (Chess.Checkmate "black")
+                        , Just (Chess.Check "white")
+                        , Nothing
+                        , Just (Chess.Checkmate "white")
+                        , Just (Chess.Check "white")
+                        , Just Chess.BothInCheck
+                        , Just (Chess.Checkmate "black")
+                        , Just (Chess.Check "black")
+                        ]
+        , test "taking en passant can be the only way out" <|
+            \_ ->
+                let
+                    -- e2-e4 checks the king on d5; only the pawn on d4 can help.
+                    board =
+                        Chess.boardOf
+                            [ ( "d5", 'k' ), ( "e4", 'P' ), ( "d4", 'p' ), ( "c1", 'R' ), ( "h6", 'R' ), ( "a5", 'R' ), ( "h1", 'K' ), ( "g5", 'N' ), ( "c5", 'p' ), ( "e5", 'p' ) ]
+                in
+                [ Chess.alarm (Just ( 12, 28 )) board, Chess.alarm Nothing board ]
+                    |> Expect.equal [ Just (Chess.Check "black"), Just (Chess.Checkmate "black") ]
         , test "clock formats" <|
             \_ ->
                 [ 300000, 61000, 59001, 9400, 0, 3725000 ]

@@ -30,7 +30,9 @@ Backend (`src/`):
   uses the game's socket route with ids `b-{id}` (`main::board_loop`), and
   the same for its call. Only the owner's actions change it.
   Friends' `/live` shows whose board is open, and invites to it (in memory). The name people
-  see is `boards::NAME` here and `boardName` in `Main.elm`.
+  see is `boards::NAME` here and `boardName` in `Main.elm`. Check and
+  checkmate there are worked out in the page (`Chess.alarm`), as the engine
+  won't take odd positions.
 - `leaderboard.rs`: each claimed name's wins out of wins and losses
   against people (no draws) (`/leaderboard`), and your own for the account page.
 - `presence.rs`: who has a page open (`/live` socket, one per page), and the

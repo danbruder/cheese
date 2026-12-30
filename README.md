@@ -51,6 +51,7 @@ the embedded Elm app. Deployed on litehouse.
   learning and what-ifs: no rules or turns, any piece anywhere, as many as
   you like, with undo. Start from a ready-made setup, or the normal one with
   every piece the same, or fill just the empty starting squares.
+  It says when a king is in check or checkmate.
   Save setups by name and put them back later. Its link (`/b/{id}`) lets
   others watch live, and join the video call while you're in it; only you can
   move things. Friends see when you're at it and can jump in, and you can

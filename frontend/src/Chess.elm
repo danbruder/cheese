@@ -1,8 +1,11 @@
 module Chess exposing
-    ( Captures
+    ( Alarm(..)
+    , Captures
+    , alarm
     , applyMove
     , boardOf
     , captures
+    , checkedKings
     , destinations
     , fileOf
     , fillEmpty
@@ -216,6 +219,232 @@ relocate from to board =
 
         Nothing ->
             board
+
+
+{-| Whose king is in trouble, by colour.
+-}
+type Alarm
+    = Check String
+    | Checkmate String
+    | BothInCheck
+
+
+{-| Check or checkmate in any position, however odd. A free board has no
+turns, so it's checkmate if the side in check couldn't get out of it moving
+next. `last` is the move just made: it may allow taking en passant.
+-}
+alarm : Maybe ( Int, Int ) -> String -> Maybe Alarm
+alarm last board =
+    case checkedKings board |> List.filterMap (pieceAt board) of
+        [] ->
+            Nothing
+
+        c :: rest ->
+            let
+                side =
+                    pieceColor c
+            in
+            if List.any (\k -> pieceColor k /= side) rest then
+                Just BothInCheck
+
+            else if List.any (\next -> not (List.any (\sq -> Maybe.map pieceColor (pieceAt next sq) == Just side) (checkedKings next))) (movesFor side last board) then
+                Just (Check side)
+
+            else
+                Just (Checkmate side)
+
+
+{-| The squares of all the kings under attack.
+-}
+checkedKings : String -> List Int
+checkedKings board =
+    (String.indexes "K" board ++ String.indexes "k" board)
+        |> List.filter (attacked board)
+
+
+straight : List ( Int, Int )
+straight =
+    [ ( 1, 0 ), ( -1, 0 ), ( 0, 1 ), ( 0, -1 ) ]
+
+
+diagonal : List ( Int, Int )
+diagonal =
+    [ ( 1, 1 ), ( 1, -1 ), ( -1, 1 ), ( -1, -1 ) ]
+
+
+jumps : List ( Int, Int )
+jumps =
+    [ ( 1, 2 ), ( 2, 1 ), ( -1, 2 ), ( -2, 1 ), ( 1, -2 ), ( 2, -1 ), ( -1, -2 ), ( -2, -1 ) ]
+
+
+step : Int -> ( Int, Int ) -> Maybe Int
+step sq ( df, dr ) =
+    let
+        file =
+            fileOf sq + df
+
+        rank =
+            rankOf sq + dr
+    in
+    if file >= 0 && file < 8 && rank >= 0 && rank < 8 then
+        Just (rank * 8 + file)
+
+    else
+        Nothing
+
+
+{-| The squares a sliding piece sees one way: up to the first piece, and it.
+-}
+ray : String -> Int -> ( Int, Int ) -> List Int
+ray board sq dir =
+    case step sq dir of
+        Just to ->
+            if pieceAt board to == Nothing then
+                to :: ray board to dir
+
+            else
+                [ to ]
+
+        Nothing ->
+            []
+
+
+forward : String -> Int
+forward side =
+    if side == "white" then
+        1
+
+    else
+        -1
+
+
+{-| Whether the other side attacks the piece here.
+-}
+attacked : String -> Int -> Bool
+attacked board sq =
+    let
+        side =
+            pieceAt board sq |> Maybe.map pieceColor |> Maybe.withDefault "white"
+
+        enemy kinds to =
+            case pieceAt board to of
+                Just c ->
+                    pieceColor c /= side && List.member (Char.toLower c) kinds
+
+                Nothing ->
+                    False
+
+        near kinds dirs =
+            List.any (enemy kinds) (List.filterMap (step sq) dirs)
+
+        far kinds dirs =
+            List.any (\d -> List.any (enemy kinds) (ray board sq d)) dirs
+    in
+    far [ 'q', 'r' ] straight
+        || far [ 'q', 'b' ] diagonal
+        || near [ 'n' ] jumps
+        || near [ 'k' ] (straight ++ diagonal)
+        || near [ 'p' ] [ ( 1, forward side ), ( -1, forward side ) ]
+
+
+{-| Every board one move by this side could make, without asking whether it
+leaves its own king in check. No castling: it's never a way out of check.
+-}
+movesFor : String -> Maybe ( Int, Int ) -> String -> List String
+movesFor side last board =
+    let
+        free to =
+            pieceAt board to == Nothing
+
+        theirs to =
+            Maybe.map pieceColor (pieceAt board to) |> Maybe.map ((/=) side) |> Maybe.withDefault False
+
+        ahead =
+            forward side
+
+        -- The square a pawn that just went two squares passed over.
+        passed =
+            case last of
+                Just ( from, to ) ->
+                    if
+                        (to - from == -16 * ahead)
+                            && (Maybe.map Char.toLower (pieceAt board to) == Just 'p')
+                            && theirs to
+                            && free from
+                            && free (to + 8 * ahead)
+                            && (rankOf from == pawnRank (-ahead))
+                    then
+                        Just (to + 8 * ahead)
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+        pawnRank dir =
+            if dir > 0 then
+                1
+
+            else
+                6
+
+        pawn from =
+            let
+                one =
+                    step from ( 0, ahead ) |> Maybe.map (\to -> List.filter free [ to ]) |> Maybe.withDefault []
+
+                two =
+                    if rankOf from == pawnRank ahead && one /= [] then
+                        List.filter free [ from + 16 * ahead ]
+
+                    else
+                        []
+
+                sides =
+                    List.filterMap (step from) [ ( 1, ahead ), ( -1, ahead ) ]
+            in
+            List.map (\to -> relocate from to board) (one ++ two ++ List.filter theirs sides)
+                ++ (sides
+                        |> List.filter (\to -> Just to == passed)
+                        |> List.map (\to -> relocate from to board |> setAt (to - 8 * ahead) '.')
+                   )
+
+        go from squares =
+            squares
+                |> List.filter (\to -> free to || theirs to)
+                |> List.map (\to -> relocate from to board)
+
+        moves sq =
+            case pieceAt board sq of
+                Just c ->
+                    if pieceColor c /= side then
+                        []
+
+                    else
+                        case Char.toLower c of
+                            'p' ->
+                                pawn sq
+
+                            'n' ->
+                                go sq (List.filterMap (step sq) jumps)
+
+                            'k' ->
+                                go sq (List.filterMap (step sq) (straight ++ diagonal))
+
+                            'r' ->
+                                go sq (List.concatMap (ray board sq) straight)
+
+                            'b' ->
+                                go sq (List.concatMap (ray board sq) diagonal)
+
+                            _ ->
+                                go sq (List.concatMap (ray board sq) (straight ++ diagonal))
+
+                Nothing ->
+                    []
+    in
+    List.concatMap moves (List.range 0 63)
 
 
 {-| Draws a move on the board: castling moves the rook, en passant takes

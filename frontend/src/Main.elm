@@ -2123,7 +2123,10 @@ pieceCount =
 changeSound : String -> String -> Cmd Msg
 changeSound before after =
     sound
-        (if pieceCount after < pieceCount before then
+        (if Chess.checkedKings after /= [] && Chess.checkedKings after /= Chess.checkedKings before then
+            "check"
+
+         else if pieceCount after < pieceCount before then
             "capture"
 
          else
@@ -5440,6 +5443,9 @@ viewFreeBoard set f b =
         last =
             freeLast f b
 
+        checked =
+            Chess.checkedKings board
+
         pos sq =
             if f.flip then
                 ( 7 - Chess.fileOf sq, Chess.rankOf sq )
@@ -5528,6 +5534,7 @@ viewFreeBoard set f b =
                     [ ( "last", last |> Maybe.map (\( from, to ) -> sq == from || sq == to) |> Maybe.withDefault False )
                     , ( "selected", f.selected == Just sq )
                     , ( "hover", hoverSq == Just sq )
+                    , ( "check", List.member sq checked )
                     ]
                 )
             )
@@ -5542,21 +5549,43 @@ viewFreePanel model f b =
     let
         shown =
             freeShown f b
+
+        ( mood, title ) =
+            case Chess.alarm (freeLast f b) shown of
+                Just (Chess.Checkmate side) ->
+                    ( "status-check"
+                    , if side == "white" then
+                        "Checkmate! Black wins"
+
+                      else
+                        "Checkmate! White wins"
+                    )
+
+                Just (Chess.Check side) ->
+                    ( "status-check"
+                    , if side == "white" then
+                        "White is in check"
+
+                      else
+                        "Black is in check"
+                    )
+
+                Just Chess.BothInCheck ->
+                    ( "status-check", "Both kings are in check" )
+
+                Nothing ->
+                    ( if b.ownerHere then
+                        "status-watch"
+
+                      else
+                        "status-over"
+                    , freeTitle b
+                    )
     in
     aside [ classList [ ( "panel", True ), ( "watching", not b.mine ) ] ]
         [ div [ class "panel-head" ]
-            [ div
-                [ class
-                    ("status "
-                        ++ (if b.ownerHere then
-                                "status-watch"
-
-                            else
-                                "status-over"
-                           )
-                    )
-                ]
-                [ span [ class "status-dot" ] [], text (freeTitle b) ]
+            [ div [ class ("status " ++ mood), A.attribute "role" "status" ]
+                [ span [ class "status-dot" ] [], text title ]
             , div [ class "panel-meta" ]
                 [ if b.mine then
                     text ""
