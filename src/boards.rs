@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 use crate::db::{now, Db};
+use crate::friends;
 use crate::players;
+use crate::presence::Presence;
 use crate::util::{oops, token};
 
 /// What people see it called in link previews (`boardName` in `Main.elm` is
@@ -63,6 +65,11 @@ struct Here {
     online: HashMap<i64, usize>,
     calling: HashSet<i64>,
     sockets: usize,
+    /// Whose board it is, as of the last arrival.
+    owner: i64,
+    /// Friends the owner asked over, and whether they said not now. It lasts
+    /// until they come or the owner leaves.
+    asked: HashMap<i64, bool>,
 }
 
 pub struct Room {
@@ -74,6 +81,7 @@ pub struct Room {
 #[derive(Clone)]
 pub struct Boards {
     db: Db,
+    presence: Presence,
     rooms: Arc<Mutex<HashMap<String, Arc<Room>>>>,
 }
 
@@ -169,15 +177,13 @@ pub fn delete_setup(conn: &Connection, player: i64, id: i64) -> Result<()> {
 // ------------------------------------------------------------ live
 
 impl Boards {
-    pub fn new(db: Db) -> Boards {
-        Boards { db, rooms: Arc::default() }
+    pub fn new(db: Db, presence: Presence) -> Boards {
+        Boards { db, presence, rooms: Arc::default() }
     }
 
     /// A page opened the board. Pair with `leave`.
     pub fn arrive(&self, id: &str, player: Option<i64>) -> Result<Option<Arc<Room>>> {
-        if owner(&self.db.read(), id)?.is_none() {
-            return Ok(None);
-        }
+        let Some(owner) = owner(&self.db.read(), id)? else { return Ok(None) };
         let mut rooms = self.rooms.lock().unwrap();
         let room = rooms
             .entry(id.to_string())
@@ -185,11 +191,15 @@ impl Boards {
             .clone();
         let mut here = room.here.lock().unwrap();
         here.sockets += 1;
+        here.owner = owner;
         if let Some(p) = player {
+            here.asked.remove(&p);
             *here.online.entry(p).or_default() += 1;
         }
         drop(here);
+        drop(rooms);
         let _ = room.tx.send(());
+        self.presence.bump();
         Ok(Some(room))
     }
 
@@ -202,6 +212,9 @@ impl Boards {
             if left == 0 {
                 here.online.remove(&p);
                 here.calling.remove(&p);
+                if p == here.owner {
+                    here.asked.clear();
+                }
             } else {
                 here.online.insert(p, left);
             }
@@ -210,7 +223,67 @@ impl Boards {
             rooms.remove(&room.id);
         }
         drop(here);
+        drop(rooms);
         let _ = room.tx.send(());
+        self.presence.bump();
+    }
+
+    /// The boards whose owners are at them right now, by owner.
+    pub fn open(&self) -> HashMap<i64, String> {
+        let rooms = self.rooms.lock().unwrap();
+        rooms
+            .values()
+            .filter_map(|r| {
+                let here = r.here.lock().unwrap();
+                here.online.contains_key(&here.owner).then(|| (here.owner, r.id.clone()))
+            })
+            .collect()
+    }
+
+    /// Who's asking this player over to their board: `(board, owner)`.
+    pub fn invites(&self, player: i64) -> Vec<(String, i64)> {
+        let rooms = self.rooms.lock().unwrap();
+        let mut out: Vec<_> = rooms
+            .values()
+            .filter_map(|r| {
+                let here = r.here.lock().unwrap();
+                (here.asked.get(&player) == Some(&false)).then(|| (r.id.clone(), here.owner))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The owner, at their board, asks a friend who's online to come and
+    /// watch: it pops up on the friend's page.
+    pub fn invite(&self, me: i64, friend: i64) -> Result<()> {
+        if friends::between(&self.db.read(), me, friend)? != "friend" {
+            return Err(oops("You can only invite friends."));
+        }
+        if !self.presence.online(friend) {
+            return Err(oops("They're not online right now."));
+        }
+        let room = self.open().get(&me).and_then(|id| self.rooms.lock().unwrap().get(id).cloned());
+        let room = room.ok_or_else(|| oops("Open your board first."))?;
+        let mut here = room.here.lock().unwrap();
+        if !here.online.contains_key(&friend) {
+            here.asked.insert(friend, false);
+        }
+        drop(here);
+        let _ = room.tx.send(());
+        self.presence.bump();
+        Ok(())
+    }
+
+    /// Not now, to an invite.
+    pub fn decline(&self, me: i64, id: &str) {
+        let room = self.rooms.lock().unwrap().get(id).cloned();
+        let Some(room) = room else { return };
+        if let Some(declined) = room.here.lock().unwrap().asked.get_mut(&me) {
+            *declined = true;
+        }
+        let _ = room.tx.send(());
+        self.presence.bump();
     }
 
     /// Whether the owner is in the board's call, so people watching can join.
@@ -248,11 +321,17 @@ impl Boards {
                 "others": named(&others),
             })
         });
+        // Only the owner sees who they asked, and who's come.
+        let mine = viewer == Some(b.owner);
+        let ids = |declined: bool| here.asked.iter().filter(|(_, d)| **d == declined).map(|(p, _)| *p).collect::<Vec<_>>();
         Ok(json!({
+            "asked": if mine { ids(false) } else { vec![] },
+            "declined": if mine { ids(true) } else { vec![] },
+            "here": if mine { watching.clone() } else { vec![] },
             "id": room.id,
             "owner": name(b.owner),
             "ownerHere": here.online.contains_key(&b.owner),
-            "mine": viewer == Some(b.owner),
+            "mine": mine,
             "board": step.board,
             "last": step.last,
             "rev": here.rev,
@@ -318,7 +397,7 @@ mod tests {
         };
         let id = mine(&db.write(), me).unwrap();
         assert_eq!(mine(&db.write(), me).unwrap(), id);
-        let boards = Boards::new(db.clone());
+        let boards = Boards::new(db.clone(), Presence::default());
         assert!(boards.arrive("nope", None).unwrap().is_none());
         let room = boards.arrive(&id, Some(me)).unwrap().unwrap();
         let set = |board: &str| Action::Set { board: board.into(), last: None };

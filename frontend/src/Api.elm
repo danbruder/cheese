@@ -1,5 +1,6 @@
 module Api exposing
     ( Board
+    , BoardInvite
     , Call
     , ChatMessage
     , Clock
@@ -28,7 +29,9 @@ module Api exposing
     , addFriend
     , answerInvite
     , claim
+    , declineBoard
     , deleteSetup
+    , inviteToBoard
     , myBoard
     , saveSetup
     , setups
@@ -200,11 +203,21 @@ type alias Live =
     { friends : List Friend
     , played : List Played
     , invites : List Invite
+    , boardInvites : List BoardInvite
+    }
+
+
+{-| A friend asking you over to their free-form board.
+-}
+type alias BoardInvite =
+    { board : String
+    , name : String
     }
 
 
 {-| `status` is "friend", "incoming" (they asked you) or "outgoing". `game`
-is the one they're playing right now.
+is the one they're playing right now, and `board` their free-form board while
+they're at it.
 -}
 type alias Friend =
     { id : Int
@@ -212,6 +225,7 @@ type alias Friend =
     , status : String
     , online : Bool
     , game : Maybe String
+    , board : Maybe String
     }
 
 
@@ -280,6 +294,12 @@ type alias Board =
     , redo : Bool
     , watchers : Watchers
     , call : Maybe Call
+
+    -- Player ids, for the owner: friends asked over, those who said not now,
+    -- and who's watching.
+    , asked : List Int
+    , declined : List Int
+    , here : List Int
     }
 
 
@@ -352,15 +372,16 @@ tcDecoder =
 
 liveDecoder : Decoder Live
 liveDecoder =
-    D.map3 Live
+    D.map4 Live
         (D.field "friends"
             (D.list
-                (D.map5 Friend
+                (D.map6 Friend
                     (D.field "id" D.int)
                     (D.field "name" D.string)
                     (D.field "status" D.string)
                     (D.field "online" D.bool)
                     (D.field "game" (D.nullable D.string))
+                    (D.field "board" (D.nullable D.string))
                 )
             )
         )
@@ -375,6 +396,7 @@ liveDecoder =
                 )
             )
         )
+        (D.field "boardInvites" (D.list (D.map2 BoardInvite (D.field "board" D.string) (D.field "name" D.string))))
 
 
 summaryDecoder : Decoder Summary
@@ -476,6 +498,9 @@ boardDecoder =
         |> field "redo" D.bool
         |> field "watchers" watchersDecoder
         |> maybe "call" callDecoder
+        |> field "asked" (D.list D.int)
+        |> field "declined" (D.list D.int)
+        |> field "here" (D.list D.int)
 
 
 sanUci : Decoder ( String, String )
@@ -684,6 +709,18 @@ signOut =
 myBoard : (Result String String -> msg) -> Cmd msg
 myBoard =
     rpc "myBoard" (E.object []) (D.field "id" D.string)
+
+
+{-| Ask a friend who's online over to your board, while you're at it.
+-}
+inviteToBoard : Int -> (Result String () -> msg) -> Cmd msg
+inviteToBoard id =
+    rpc "inviteToBoard" (E.object [ ( "id", E.int id ) ]) (D.succeed ())
+
+
+declineBoard : String -> (Result String () -> msg) -> Cmd msg
+declineBoard board =
+    rpc "declineBoard" (E.object [ ( "id", E.string board ) ]) (D.succeed ())
 
 
 setupsField : Decoder (List Setup)

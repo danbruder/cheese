@@ -569,6 +569,8 @@ type Msg
     | InviteMade (Result String String)
     | AnswerInvite String Bool
     | InviteAnswered Bool (Result String String)
+    | InviteToBoard Int
+    | DeclineBoard String
     | GotMyBoard (Result String String)
     | FreeDown Point
     | FreeTray Char Point
@@ -1257,6 +1259,15 @@ update msg model =
         InviteAnswered _ (Err e) ->
             toast e model
 
+        InviteToBoard id ->
+            -- The board's own snapshot says they've been asked.
+            ( model, Api.inviteToBoard id FriendDone )
+
+        DeclineBoard board ->
+            ( { model | live = model.live |> Maybe.map (\l -> { l | boardInvites = List.filter (\i -> i.board /= board) l.boardInvites }) }
+            , Api.declineBoard board FriendDone
+            )
+
         GotMyBoard (Ok id) ->
             ( model
             , if model.route == MyBoard then
@@ -1498,8 +1509,14 @@ gotLive live model =
         rings =
             model.live |> Maybe.map (.invites >> List.map .game) |> Maybe.withDefault []
 
+        boardRings =
+            model.live |> Maybe.map (.boardInvites >> List.map .board) |> Maybe.withDefault []
+
         ringing =
-            if List.any (\i -> not (List.member i.game rings) && model.route /= Play i.game) live.invites then
+            if
+                List.any (\i -> not (List.member i.game rings) && model.route /= Play i.game) live.invites
+                    || List.any (\i -> not (List.member i.board boardRings)) live.boardInvites
+            then
                 sound "call"
 
             else
@@ -1544,6 +1561,17 @@ openInvites model =
 
     else
         model.live |> Maybe.map .invites |> Maybe.withDefault [] |> List.filter (\i -> model.route /= Play i.game)
+
+
+{-| Friends asking you over to their board.
+-}
+openBoardInvites : Model -> List Api.BoardInvite
+openBoardInvites model =
+    if offline model then
+        []
+
+    else
+        model.live |> Maybe.map .boardInvites |> Maybe.withDefault [] |> List.filter (\i -> model.route /= FreeBoard i.board)
 
 
 gameUrl : Model -> String
@@ -2419,24 +2447,15 @@ keyIfNotTyping =
 view : Model -> Browser.Document Msg
 view model =
     { title =
-        case ( openInvites model, model.route ) of
+        case ( openInvites model, openBoardInvites model ) of
             ( i :: _, _ ) ->
                 "● " ++ i.name ++ " wants to play · Cheese"
 
-            ( _, Play _ ) ->
-                gameTitle model
+            ( [], i :: _ ) ->
+                "● " ++ i.name ++ " invites you to watch · Cheese"
 
-            ( _, Account ) ->
-                "Your account · Cheese"
-
-            ( _, Leaderboard ) ->
-                "Leaderboard · Cheese"
-
-            ( _, FreeBoard _ ) ->
-                (model.free |> Maybe.andThen .board |> Maybe.map freeTitle |> Maybe.withDefault boardName) ++ " · Cheese"
-
-            _ ->
-                "Cheese · play chess with a friend"
+            ( [], [] ) ->
+                pageTitle model
     , body =
         [ div [ class "app" ]
             [ topbar model
@@ -2489,6 +2508,25 @@ view model =
             ]
         ]
     }
+
+
+pageTitle : Model -> String
+pageTitle model =
+    case model.route of
+        Play _ ->
+            gameTitle model
+
+        Account ->
+            "Your account · Cheese"
+
+        Leaderboard ->
+            "Leaderboard · Cheese"
+
+        FreeBoard _ ->
+            (model.free |> Maybe.andThen .board |> Maybe.map freeTitle |> Maybe.withDefault boardName) ++ " · Cheese"
+
+        _ ->
+            "Cheese · play chess with a friend"
 
 
 gameTitle : Model -> String
@@ -2700,11 +2738,14 @@ viewOnline model =
                                         , span [ class "online-play" ] [ text label ]
                                         ]
                                 in
-                                case f.game of
-                                    Just id ->
+                                case ( f.game, f.board ) of
+                                    ( Just id, _ ) ->
                                         a [ class "online-friend pop", A.href ("/g/" ++ id) ] (pill (watchLabel model id))
 
-                                    Nothing ->
+                                    ( Nothing, Just board ) ->
+                                        a [ class "online-friend pop", A.href ("/b/" ++ board), A.title ("Watch " ++ f.name ++ "'s " ++ boardName) ] (pill "Watch board")
+
+                                    ( Nothing, Nothing ) ->
                                         button [ class "online-friend pop", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing), A.title ("Play " ++ f.name) ] (pill "Play")
                             )
                     )
@@ -2802,21 +2843,30 @@ viewFriend model f =
                     )
 
                 _ ->
-                    ( case ( f.online, f.game ) of
-                        ( True, Just _ ) ->
+                    ( case ( f.online, f.game, f.board ) of
+                        ( True, Just _, _ ) ->
                             text "Playing now"
 
-                        ( True, Nothing ) ->
+                        ( True, Nothing, Just _ ) ->
+                            text ("At their " ++ boardName)
+
+                        ( True, Nothing, Nothing ) ->
                             text "Online"
 
                         _ ->
                             text "Offline"
-                    , [ case ( f.online, f.game ) of
+                    , [ case ( f.online && f.game == Nothing, f.board ) of
+                            ( True, Just board ) ->
+                                a [ class "btn btn-small btn-primary", A.href ("/b/" ++ board) ] [ text "Watch" ]
+
+                            _ ->
+                                text ""
+                      , case ( f.online, f.game ) of
                             ( True, Just id ) ->
                                 a [ class "btn btn-small btn-primary", A.href ("/g/" ++ id) ] [ text (watchLabel model id) ]
 
                             ( True, Nothing ) ->
-                                button [ class "btn btn-small btn-primary", E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing) ]
+                                button [ classList [ ( "btn btn-small", True ), ( "btn-primary", f.board == Nothing ), ( "btn-ghost", f.board /= Nothing ) ], E.onClick (InviteFriend f.id), A.disabled (model.inviting /= Nothing) ]
                                     [ text
                                         (if model.inviting == Just f.id then
                                             "Inviting…"
@@ -2998,7 +3048,24 @@ viewInvite model =
                 ]
 
         [] ->
-            text ""
+            case openBoardInvites model of
+                i :: _ ->
+                    div [ class "invite-wrap" ]
+                        [ div [ class "invite-pop", A.attribute "role" "alertdialog", A.attribute "aria-label" (i.name ++ " invites you to watch") ]
+                            [ avatar i.name
+                            , div [ class "friend-text" ]
+                                [ strong [] [ text i.name ]
+                                , span [ class "muted small" ] [ text ("Invites you to watch their " ++ boardName) ]
+                                ]
+                            , div [ class "friend-actions" ]
+                                [ button [ class "btn btn-small btn-ghost", E.onClick (DeclineBoard i.board) ] [ text "Not now" ]
+                                , a [ class "btn btn-small btn-primary", A.href ("/b/" ++ i.board) ] [ text "Watch" ]
+                                ]
+                            ]
+                        ]
+
+                [] ->
+                    text ""
 
 
 viewNameRow : Model -> Html Msg
@@ -5508,6 +5575,11 @@ viewFreePanel model f b =
                 ]
             , viewWatcherNames (not b.mine) b.watchers
             , viewFreeCall model b
+            , if b.mine then
+                viewAskOver model b
+
+              else
+                text ""
             ]
         , if b.mine then
             p [ class "muted small" ] [ text (toolTip f) ]
@@ -5551,6 +5623,49 @@ toolTip f =
 
         Erase ->
             "Tap pieces to remove them. Tap Move when you're done."
+
+
+{-| Friends who are online and not here yet: ask them over.
+-}
+viewAskOver : Model -> Api.Board -> Html Msg
+viewAskOver model b =
+    let
+        around =
+            model.live
+                |> Maybe.map (.friends >> List.filter (\f -> f.online && f.status == "friend" && not (List.member f.id b.here)))
+                |> Maybe.withDefault []
+
+        one f =
+            let
+                asked =
+                    List.member f.id b.asked
+            in
+            div [ class "ask" ]
+                [ friendAvatar f
+                , div [ class "friend-text" ]
+                    [ strong [] [ text f.name ]
+                    , if List.member f.id b.declined then
+                        span [ class "muted small" ] [ text "Said not now" ]
+
+                      else
+                        text ""
+                    ]
+                , button [ class "btn btn-small btn-ghost", E.onClick (InviteToBoard f.id), A.disabled asked, A.title ("Invite " ++ f.name ++ " to watch") ]
+                    [ text
+                        (if asked then
+                            "Invited"
+
+                         else
+                            "Invite"
+                        )
+                    ]
+                ]
+    in
+    if List.isEmpty around then
+        text ""
+
+    else
+        div [ class "asks" ] (List.map one around)
 
 
 {-| The owner starts the call any time; people watching join while they're in.

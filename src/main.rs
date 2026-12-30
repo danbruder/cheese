@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(v["status"], "none");
         send(&app, rpc_req("addByLink", link, Some(&bo))).await;
         let v = until(&mut a, |v| v["friends"][0]["status"] == "friend").await;
-        assert_eq!(v["friends"][0], json!({"id": bo_id, "name": "Bo", "status": "friend", "online": false, "game": null}));
+        assert_eq!(v["friends"][0], json!({"id": bo_id, "name": "Bo", "status": "friend", "online": false, "game": null, "board": null}));
         let (s, _, _) = send(&app, rpc_req("invite", invite.clone(), Some(&ann))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "not online");
 
@@ -897,6 +897,32 @@ mod tests {
         let v = until(&mut game, |v| v["game"]["status"] == "active").await;
         assert_eq!(v["game"]["black"]["name"], "Bo");
         assert_eq!(v["game"]["friend"], "friend");
+
+        // Ann's at her Cheese Board: Bo sees it, and she can ask him over.
+        let ask = || rpc_req("inviteToBoard", json!({"id": bo_id}), Some(&ann));
+        assert_eq!(send(&app, ask()).await.0, StatusCode::BAD_REQUEST, "not at her board");
+        let (_, _, v) = send(&app, rpc_req("myBoard", json!({}), Some(&ann))).await;
+        let board = v["id"].as_str().unwrap().to_string();
+        let mut desk = connect(format!("/ws/b-{board}"), ann.clone()).await.unwrap();
+        until(&mut b, |v| v["friends"][0]["board"] == board.as_str()).await;
+        assert_eq!(send(&app, ask()).await.0, StatusCode::OK);
+        until(&mut b, |v| v["boardInvites"][0]["board"] == board.as_str()).await;
+        until(&mut desk, |v| v["board"]["asked"] == json!([bo_id])).await;
+        send(&app, rpc_req("declineBoard", json!({"id": board}), Some(&bo))).await;
+        until(&mut b, |v| v["boardInvites"] == json!([])).await;
+        until(&mut desk, |v| v["board"]["declined"] == json!([bo_id]) && v["board"]["asked"] == json!([])).await;
+        assert_eq!(send(&app, ask()).await.0, StatusCode::OK, "again");
+        until(&mut b, |v| v["boardInvites"][0]["board"] == board.as_str()).await;
+        let mut guest = connect(format!("/ws/b-{board}"), bo.clone()).await.unwrap();
+        until(&mut b, |v| v["boardInvites"] == json!([])).await;
+        until(&mut desk, |v| v["board"]["here"] == json!([bo_id]) && v["board"]["asked"] == json!([])).await;
+        let v = until(&mut guest, |_| true).await;
+        assert_eq!((&v["board"]["here"], &v["board"]["asked"]), (&json!([]), &json!([])));
+        // She leaves: nothing to jump into, though Bo's still there.
+        drop(desk);
+        until(&mut b, |v| v["friends"][0]["board"] == Value::Null).await;
+        drop(guest);
+
         let _bo_game = connect(format!("/ws/{second}"), bo.clone()).await.unwrap();
         until(&mut a, |v| v["friends"][0]["game"] == second.as_str()).await;
 

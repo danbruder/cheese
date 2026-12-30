@@ -21,7 +21,7 @@ pub struct App {
 impl App {
     pub fn new(db: Db, piper: Option<Piper>, secure_cookies: bool) -> App {
         let presence = Presence::default();
-        App { hub: Hub::new(db.clone(), presence.clone()), boards: Boards::new(db.clone()), db, presence, limits: Limits::default(), piper, secure_cookies }
+        App { hub: Hub::new(db.clone(), presence.clone()), boards: Boards::new(db.clone(), presence.clone()), db, presence, limits: Limits::default(), piper, secure_cookies }
     }
 
     /// A player renamed themselves: refresh the games they're in

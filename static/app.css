@@ -1335,6 +1335,8 @@ html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 
 .free .nav-row { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .setups { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .setups h3 { font-family: var(--font); letter-spacing: 0; }
+.asks { display: grid; gap: 6px; max-height: 156px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
+.ask { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .preset {
   display: grid; justify-items: center; align-content: start; gap: 5px;

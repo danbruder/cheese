@@ -53,7 +53,8 @@ the embedded Elm app. Deployed on litehouse.
   every piece the same, or fill just the empty starting squares.
   Save setups by name and put them back later. Its link (`/b/{id}`) lets
   others watch live, and join the video call while you're in it; only you can
-  move things.
+  move things. Friends see when you're at it and can jump in, and you can
+  invite the ones who are online.
 - **Draws, resigning, aborting, rematches** are socket actions
   (`hub::Action`). A rematch swaps colours and both pages follow it.
 

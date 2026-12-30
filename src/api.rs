@@ -79,6 +79,12 @@ pub fn live_view(app: &App, me: i64) -> Result<Value> {
     let invites = friends::invites(&conn, me)?;
     drop(conn);
     let playing = app.hub.playing();
+    let boards = app.boards.open();
+    // From friends only, by the name in your list.
+    let board_invites = app.boards.invites(me).into_iter().filter_map(|(board, from)| {
+        let friend = friends.iter().find(|f| f.id == from && f.status == "friend")?;
+        Some(json!({"board": board, "name": friend.name}))
+    });
     Ok(json!({
         "friends": friends.iter().map(|f| {
             let friend = f.status == "friend";
@@ -89,9 +95,12 @@ pub fn live_view(app: &App, me: i64) -> Result<Value> {
                 // Only friends see what you're up to.
                 "online": friend && app.presence.online(f.id),
                 "game": playing.get(&f.id).filter(|_| friend),
+                // Their Cheese Board, while they're at it.
+                "board": boards.get(&f.id).filter(|_| friend),
             })
         }).collect::<Vec<_>>(),
         "played": played.iter().map(|(game, name)| json!({"game": game, "name": name})).collect::<Vec<_>>(),
+        "boardInvites": board_invites.collect::<Vec<_>>(),
         // An invite rings for as long as your friend is there waiting.
         "invites": invites.iter().filter(|i| app.hub.is_here(&i.game, i.from)).map(|i| json!({
             "game": i.game,
@@ -340,6 +349,17 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
         }
         // Your own free-form board (its link stays the same).
         "myBoard" => Ok(json!({"id": boards::mine(&app.db.write(), me)?})),
+        // Ask a friend who's online over to it.
+        "inviteToBoard" => {
+            let b: FriendIn = parse(body)?;
+            app.boards.invite(me, b.id)?;
+            Ok(json!({}))
+        }
+        "declineBoard" => {
+            let b: CallIn = parse(body)?;
+            app.boards.decline(me, &b.id);
+            Ok(json!({}))
+        }
         "setups" => Ok(json!({"setups": boards::setups(&app.db.read(), me)?})),
         "saveSetup" => {
             let b: SetupIn = parse(body)?;
