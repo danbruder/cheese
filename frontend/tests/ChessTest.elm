@@ -87,6 +87,26 @@ suite =
                         , ".NBQKBNR" ++ String.slice 8 56 start ++ "Rnbqkbnr"
                         , start
                         ]
+        , test "ready-made boards" <|
+            \_ ->
+                [ Chess.start
+                , Chess.filled 'q'
+                , Chess.boardOf [ ( "a1", 'K' ), ( "h8", 'k' ) ]
+                ]
+                    |> Expect.equal
+                        [ start
+                        , String.repeat 16 "Q" ++ String.repeat 32 "." ++ String.repeat 16 "q"
+                        , "K" ++ String.repeat 62 "." ++ "k"
+                        ]
+        , test "filling only empty starting squares, on the piece's side" <|
+            \_ ->
+                [ Chess.fillEmpty 'Q' (Chess.boardOf [ ( "e1", 'K' ), ( "a2", 'n' ), ( "e5", 'k' ) ])
+                , Chess.fillEmpty 'p' start
+                ]
+                    |> Expect.equal
+                        [ "QQQQKQQQnQQQQQQQ" ++ String.repeat 20 "." ++ "k" ++ String.repeat 27 "."
+                        , start
+                        ]
         , test "clock formats" <|
             \_ ->
                 [ 300000, 61000, 59001, 9400, 0, 3725000 ]

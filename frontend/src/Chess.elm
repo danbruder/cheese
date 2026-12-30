@@ -1,9 +1,12 @@
 module Chess exposing
     ( Captures
     , applyMove
+    , boardOf
     , captures
     , destinations
     , fileOf
+    , fillEmpty
+    , filled
     , formatClock
     , grades
     , isPromotion
@@ -15,6 +18,7 @@ module Chess exposing
     , setAt
     , squareFromName
     , squareName
+    , start
     )
 
 {-| Board helpers. The server knows the rules; the app only needs to read
@@ -147,6 +151,60 @@ setAt sq c board =
     String.left sq board ++ String.fromChar c ++ String.dropLeft (sq + 1) board
 
 
+{-| The board a game starts from.
+-}
+start : String
+start =
+    "RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr"
+
+
+{-| The start of a game with every piece this one, each side in its colour.
+-}
+filled : Char -> String
+filled c =
+    String.map
+        (\p ->
+            if not (Char.isAlpha p) then
+                p
+
+            else if Char.isUpper p then
+                Char.toUpper c
+
+            else
+                Char.toLower c
+        )
+        start
+
+
+{-| Puts this piece on its own side's starting squares that have nothing on
+them.
+-}
+fillEmpty : Char -> String -> String
+fillEmpty c board =
+    List.foldl
+        (\sq b ->
+            if pieceAt b sq == Nothing && Maybe.map pieceColor (pieceAt start sq) == Just (pieceColor c) then
+                setAt sq c b
+
+            else
+                b
+        )
+        board
+        (List.range 0 63)
+
+
+{-| A board with just these pieces: `[ ( "e1", 'K' ), ... ]`.
+-}
+boardOf : List ( String, Char ) -> String
+boardOf pieces =
+    List.foldl
+        (\( name, c ) board ->
+            squareFromName name |> Maybe.map (\sq -> setAt sq c board) |> Maybe.withDefault board
+        )
+        (String.repeat 64 ".")
+        pieces
+
+
 {-| Picks up whatever's on one square and puts it on another, whatever the
 rules say. Nothing changes if there's nothing to pick up.
 -}
@@ -239,7 +297,7 @@ captures board =
         have c =
             Dict.get c count |> Maybe.withDefault 0
 
-        start =
+        full =
             [ ( 'q', 1 ), ( 'r', 2 ), ( 'b', 2 ), ( 'n', 2 ), ( 'p', 8 ) ]
 
         value c =
@@ -263,7 +321,7 @@ captures board =
                     0
 
         missing toCase =
-            List.concatMap (\( c, n ) -> List.repeat (max 0 (n - have (toCase c))) (toCase c)) start
+            List.concatMap (\( c, n ) -> List.repeat (max 0 (n - have (toCase c))) (toCase c)) full
 
         material isUpper =
             String.foldl

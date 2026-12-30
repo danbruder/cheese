@@ -5174,9 +5174,31 @@ freeTitle b =
         b.owner ++ "'s " ++ boardName
 
 
-startBoard : String
-startBoard =
-    "RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr"
+{-| Ready-made setups for the free-form board.
+-}
+presets : List ( String, String )
+presets =
+    let
+        without gone =
+            String.map
+                (\c ->
+                    if List.member (Char.toLower c) gone then
+                        '.'
+
+                    else
+                        c
+                )
+                Chess.start
+    in
+    [ ( "Normal", Chess.start )
+    , ( "Empty", Chess.boardOf [] )
+    , ( "Only pawns", without [ 'q', 'r', 'b', 'n' ] )
+    , ( "No queens", without [ 'q' ] )
+    , ( "Queen mate", Chess.boardOf [ ( "e1", 'K' ), ( "d1", 'Q' ), ( "e5", 'k' ) ] )
+    , ( "Rook mate", Chess.boardOf [ ( "e1", 'K' ), ( "h1", 'R' ), ( "e5", 'k' ) ] )
+    , ( "Two bishops", Chess.boardOf [ ( "e1", 'K' ), ( "c1", 'B' ), ( "f1", 'B' ), ( "e5", 'k' ) ] )
+    , ( "Pawn ending", Chess.boardOf [ ( "e1", 'K' ), ( "e2", 'P' ), ( "e8", 'k' ) ] )
+    ]
 
 
 {-| The way in, on the home page.
@@ -5506,10 +5528,7 @@ viewFreePanel model f b =
                    ]
             )
         , if b.mine then
-            div [ class "actions" ]
-                [ button [ class "btn btn-ghost btn-small", E.onClick (SetBoard startBoard), A.disabled (shown == startBoard) ] [ text "Starting position" ]
-                , button [ class "btn btn-ghost btn-small", E.onClick (SetBoard (String.repeat 64 ".")), A.disabled (pieceCount shown == 0) ] [ text "Clear board" ]
-                ]
+            viewPresets model.pieces f shown
 
           else
             a [ class "btn btn-ghost btn-small", A.href "/board" ] [ text ("Open your own " ++ boardName) ]
@@ -5560,6 +5579,58 @@ viewFreeCall model b =
 
         _ ->
             text ""
+
+
+{-| Ready-made setups, and the normal one with every piece the same.
+-}
+viewPresets : String -> FreeState -> String -> Html Msg
+viewPresets set f shown =
+    section [ class "setups" ]
+        [ h3 [ class "fold-title muted" ] [ text "Ready-made" ]
+        , div [ class "presets" ]
+            (List.map
+                (\( name, board ) ->
+                    button [ classList [ ( "preset", True ), ( "on", board == shown ) ], E.onClick (SetBoard board) ]
+                        [ miniBoard set board f.flip, span [] [ text name ] ]
+                )
+                presets
+            )
+        , h3 [ class "fold-title muted" ] [ text "Fill all with" ]
+        , div [ class "fills" ]
+            (List.map
+                (\c ->
+                    let
+                        label =
+                            "Fill every starting square with " ++ String.dropLeft 6 (pieceName c) ++ "s"
+                    in
+                    button
+                        [ classList [ ( "fill", True ), ( "on", Chess.filled c == shown ) ]
+                        , E.onClick (SetBoard (Chess.filled c))
+                        , A.attribute "aria-label" label
+                        , A.title label
+                        ]
+                        [ span [ class "half-king" ]
+                            [ img [ A.src (pieceSrc set (Chess.pieceFile (Char.toUpper c))), A.alt "" ] []
+                            , img [ A.src (pieceSrc set (Chess.pieceFile c)), A.alt "" ] []
+                            ]
+                        ]
+                )
+                [ 'k', 'q', 'r', 'b', 'n', 'p' ]
+            )
+        , case f.tool of
+            Put c ->
+                button
+                    [ class "btn btn-ghost btn-small fill-empty"
+                    , E.onClick (SetBoard (Chess.fillEmpty c shown))
+                    , A.disabled (Chess.fillEmpty c shown == shown)
+                    ]
+                    [ img [ A.src (pieceSrc set (Chess.pieceFile c)), A.alt "" ] []
+                    , text ("Fill empty " ++ Chess.pieceColor c ++ " starting squares")
+                    ]
+
+            _ ->
+                p [ class "muted small" ] [ text "Or pick a piece by the board to fill only its empty starting squares." ]
+        ]
 
 
 viewSetups : String -> FreeState -> Html Msg

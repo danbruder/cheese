@@ -1331,15 +1331,34 @@ html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 
 .board.placing { cursor: cell; }
 .piece.leaving { opacity: 0.45; }
 
-.free .panel { height: auto; min-height: 0; max-height: calc(var(--board) + 124px); }
+.free .panel { height: auto; min-height: 0; }
 .free .nav-row { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
-.free .actions .btn { padding: 0 8px; min-height: 40px; }
 .setups { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .setups h3 { font-family: var(--font); letter-spacing: 0; }
+.presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.preset {
+  display: grid; justify-items: center; align-content: start; gap: 5px;
+  padding: 7px 2px 6px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.72rem; font-weight: 600; line-height: 1.2;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.preset:hover { background: var(--surface-3); border-color: var(--line-2); color: var(--text); }
+.fill:hover { background: #b0906e; }
+.preset.on, .fill.on { border-color: var(--gold); color: var(--text); box-shadow: 0 0 0 1px var(--gold); }
+.preset .mini-board { width: 54px; height: 54px; border-radius: 6px; }
+.fills { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.fill { display: grid; place-items: center; height: 44px; border-radius: 12px; background: #a08263; border: 1px solid var(--line); transition: background 0.15s, border-color 0.15s; }
+.fill .half-king { width: 34px; height: 34px; }
+.fill-empty { min-height: 44px; white-space: normal; line-height: 1.2; }
+.fill-empty img { width: 28px; height: 28px; }
 .setup-form { display: flex; gap: 8px; }
 .setup-form input { min-width: 0; min-height: 42px; }
 .setup-form .btn { flex: none; }
-.setup-list { display: grid; gap: 6px; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
+.setup-list { display: grid; gap: 6px; max-height: 290px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
 .setup { display: flex; align-items: center; gap: 8px; min-height: 66px; padding: 4px 6px 4px 4px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
 .setup:hover { border-color: var(--line-2); }
 .setup-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left; }
@@ -1347,9 +1366,6 @@ html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 
 .setup-name { min-width: 0; font-weight: 600; font-size: 0.93rem; line-height: 1.3; overflow-wrap: anywhere; }
 .setup-ask { flex: 1; padding-left: 8px; }
 
-@media (max-width: 980px) {
-  .free .panel { max-height: none; }
-}
 @media (max-width: 560px) {
   .tray { gap: 4px; }
   .tray-tool { flex-direction: column; gap: 1px; font-size: 0.68rem; }
