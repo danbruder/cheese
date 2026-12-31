@@ -13,6 +13,7 @@ mod engine;
 mod friends;
 mod game;
 mod hub;
+mod ladder;
 mod leaderboard;
 mod limits;
 mod piper;
@@ -63,6 +64,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let app = App::new(db, piper, secure);
+    app.hub.resume_counts()?;
     let port = env("PORT").unwrap_or_else(|| "8080".into());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -425,7 +427,7 @@ async fn board_loop(app: App, id: String, player: Option<i64>, socket: WebSocket
 
 #[cfg(embed_frontend)]
 mod files {
-    include!(concat!(env!("OUT_DIR"), "/pieces.rs"));
+    include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
     pub fn get(name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
         let bytes: &'static [u8] = match name {
@@ -441,7 +443,7 @@ mod files {
             "sw.js" => include_bytes!("../static/sw.js"),
             "main.js" => include_bytes!(concat!(env!("OUT_DIR"), "/main.js")),
             "cheese.wasm" => include_bytes!(concat!(env!("OUT_DIR"), "/cheese.wasm")),
-            other => piece(other)?,
+            other => embedded(other)?,
         };
         Some(bytes.into())
     }
@@ -473,6 +475,10 @@ mod files {
             .and_then(|p| p.strip_suffix(".svg"))
             .and_then(|p| p.split_once('/'))
             .is_some_and(|(set, p)| !set.is_empty() && set.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && PIECES.contains(&p));
+        let badge = name
+            .strip_prefix("badges/")
+            .and_then(|p| p.strip_suffix(".webp"))
+            .is_some_and(|b| b.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
         let path = match name {
             "main.js" => format!("{root}/frontend/dist/main.js"),
             "cheese.wasm" => format!("{root}/{WASM}"),
@@ -480,7 +486,7 @@ mod files {
             | "manifest.webmanifest" | "local.js" | "sw.js" => {
                 format!("{root}/static/{name}")
             }
-            _ if piece => format!("{root}/static/{name}"),
+            _ if piece || badge => format!("{root}/static/{name}"),
             _ => return None,
         };
         std::fs::read(path).ok().map(Into::into)
@@ -499,6 +505,7 @@ fn content_type(name: &str) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("svg") => "image/svg+xml",
+        Some("webp") => "image/webp",
         Some("png") => "image/png",
         Some("webmanifest") => "application/manifest+json",
         Some("wasm") => "application/wasm",
@@ -523,8 +530,8 @@ fn serve(name: &str, req: &HeaderMap) -> Response {
     let mut res = body.into_response();
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(name)));
-    // Pieces never change; everything else revalidates against the build.
-    let cache = if name.starts_with("pieces/") { "public, max-age=604800" } else { "no-cache" };
+    // Pieces and badges never change; everything else revalidates against the build.
+    let cache = if name.starts_with("pieces/") || name.starts_with("badges/") { "public, max-age=604800" } else { "no-cache" };
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     if gzipped {
@@ -697,7 +704,8 @@ mod tests {
         assert_eq!(friends::list(&app.db.read(), me).unwrap()[0].status, "incoming");
         send(&app, rpc_req("removeFriend", json!({"id": friends::list(&app.db.read(), me).unwrap()[0].id}), Some(&c))).await;
         let (s, _, v) = send(&app, rpc_req("leaderboard", json!({}), Some(&c))).await;
-        assert_eq!((s, v), (StatusCode::OK, json!({"players": [], "you": null})));
+        assert_eq!((s, &v["players"], &v["you"]), (StatusCode::OK, &json!([]), &Value::Null));
+        assert_eq!((&v["ladder"]["players"], &v["ladder"]["you"]["rank"]["name"]), (&json!([]), &json!("Bronze I")));
         let wrong = || rpc_req("signIn", json!({"name": "Dan", "password": "nope"}), Some(&c2));
         let (s, _, v) = send(&app, wrong()).await;
         assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some(players::WRONG)));

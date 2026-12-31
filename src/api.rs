@@ -13,6 +13,7 @@ use crate::chess::Side;
 use crate::friends;
 use crate::game::{self, Game, TimeControl};
 use crate::hub::Action;
+use crate::ladder;
 use crate::leaderboard;
 use crate::limits::{self, Rule};
 use crate::players::{self, Player};
@@ -391,8 +392,10 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             Ok(json!({"setups": boards::setups(&conn, me)?}))
         }
         "leaderboard" => {
-            let board = leaderboard::board(&app.db.read(), me, 100)?;
-            Ok(json!({"players": board.players, "you": board.you}))
+            let conn = app.db.read();
+            let board = leaderboard::board(&conn, me, 100)?;
+            let ladder = ladder::view(&conn, me, &ctx.player.name, ladder::season(), 100)?;
+            Ok(json!({"players": board.players, "you": board.you, "ladder": ladder}))
         }
         // Your friend link's secret.
         "friendCode" => {

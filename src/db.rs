@@ -21,6 +21,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0008_prefs", include_str!("migrations/0008_prefs.sql")),
     ("0009_boards", include_str!("migrations/0009_boards.sql")),
     ("0010_chat_keys", include_str!("migrations/0010_chat_keys.sql")),
+    ("0011_ladder", include_str!("migrations/0011_ladder.sql")),
 ];
 
 fn configure(conn: &Connection) -> rusqlite::Result<()> {

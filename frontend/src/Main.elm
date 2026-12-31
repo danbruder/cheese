@@ -3928,6 +3928,7 @@ playerBar model p g side caps =
                     , div [ class "player-text" ]
                         [ div [ class "player-name" ]
                             [ text s.name
+                            , Maybe.map (rankBadge "badge-small") s.rank |> Maybe.withDefault (text "")
                             , if you then
                                 span [ class "you-tag" ] [ text "you" ]
 
@@ -4507,11 +4508,57 @@ viewOverlay model ps g =
                     , div [ class "result-score" ] [ text (scoreText g) ]
                     , h2 [] [ text headline ]
                     , p [ class "muted" ] [ text (reasonText g) ]
+                    , Maybe.map viewGameScore g.score |> Maybe.withDefault (text "")
                     , resultActions g
                     ]
 
         Active ->
             text ""
+
+
+{-| What you got for the game on the ladder, and what for.
+-}
+viewGameScore : Api.GameScore -> Html Msg
+viewGameScore s =
+    let
+        parts =
+            [ ( capitalize s.result, s.base )
+            , ( "Best moves", Maybe.withDefault 0 s.best )
+            , ( "Underdog bonus", s.bonus )
+            ]
+                |> List.filter (\( _, n ) -> n > 0)
+                |> List.map (\( what, n ) -> what ++ " " ++ String.fromInt n)
+    in
+    a [ classList [ ( "game-score", True ), ( "up", s.up ) ], A.href "/leaderboard", A.title "See the leaderboard" ]
+        [ rankBadge "badge" s.rank
+        , div []
+            [ strong []
+                [ text
+                    (if s.up then
+                        "Rank up! " ++ s.rank.name
+
+                     else
+                        s.rank.name
+                    )
+                ]
+            , span [ class "score-gain" ] [ text ("+" ++ countPoints s.points) ]
+            , span [ class "muted small" ]
+                [ text
+                    (if s.base == 0 then
+                        "A " ++ s.result ++ " only earns points after 20 moves, or by checkmate or stalemate."
+
+                     else
+                        String.join " · " parts
+                            ++ (if s.best == Nothing then
+                                    " · looking for best moves…"
+
+                                else
+                                    ""
+                               )
+                    )
+                ]
+            ]
+        ]
 
 
 resultActions : Game -> Html Msg
@@ -4920,7 +4967,9 @@ viewChat open now p g =
             , Keyed.node "div"
                 [ class "chat-log", A.id "chat-log", A.attribute "aria-live" "polite" ]
                 ((if List.isEmpty g.chat && List.isEmpty p.unsent && p.typingUntil <= now then
-                    [ ( "empty", div [ class "chat-empty" ] [ text
+                    [ ( "empty"
+                      , div [ class "chat-empty" ]
+                            [ text
                                 (if g.you == Nothing then
                                     "Say hi to the players"
 
@@ -4930,7 +4979,9 @@ viewChat open now p g =
                                  else
                                     "Say hi to your opponent"
                                 )
-                            ] ) ]
+                            ]
+                      )
+                    ]
 
                   else
                     List.map
@@ -5457,8 +5508,6 @@ viewActions p g =
 
 
 -- LEADERBOARD
-
-
 -- THE FREE-FORM BOARD
 
 
@@ -5595,7 +5644,17 @@ viewTray set f pieces tool =
                         , E.custom "pointerdown" (pointDecoder (FreeTray c) True)
 
                         -- From the keyboard (a tap's click has a count).
-                        , E.on "click" (D.field "detail" D.int |> D.andThen (\n -> if n == 0 then D.succeed (PickTool (toggled f (Put c))) else D.fail "a tap"))
+                        , E.on "click"
+                            (D.field "detail" D.int
+                                |> D.andThen
+                                    (\n ->
+                                        if n == 0 then
+                                            D.succeed (PickTool (toggled f (Put c)))
+
+                                        else
+                                            D.fail "a tap"
+                                    )
+                            )
                         , A.attribute "aria-pressed" (boolText (f.tool == Put c))
                         , A.attribute "aria-label" ("Add a " ++ pieceName c)
                         , A.title ("Add a " ++ pieceName c)
@@ -5681,7 +5740,15 @@ viewFreeBoard set f b =
                 ( Chess.fileOf sq, 7 - Chess.rankOf sq )
 
         dragged =
-            f.drag |> Maybe.andThen (\d -> if d.moved then Just d else Nothing)
+            f.drag
+                |> Maybe.andThen
+                    (\d ->
+                        if d.moved then
+                            Just d
+
+                        else
+                            Nothing
+                    )
 
         hoverSq =
             dragged |> Maybe.andThen (.at >> toSquare f.flip)
@@ -6061,53 +6128,178 @@ viewSetups set f =
         ]
 
 
-
 viewLeaderboard : Model -> Html Msg
 viewLeaderboard model =
-    let
-        me =
-            Maybe.map .player model.me
+    div [ class "leaderboard rise" ]
+        (case model.leaderboard of
+            Nothing ->
+                [ h1 [] [ text "Leaderboard" ] ]
 
+            Just (Err e) ->
+                [ h1 [] [ text "Leaderboard" ], p [ class "form-error" ] [ text e ] ]
+
+            Just (Ok board) ->
+                [ div []
+                    [ h1 [] [ text "Leaderboard" ]
+                    , p [ class "muted" ] [ text ("Season " ++ String.fromInt board.ladder.season ++ ", until " ++ board.ladder.ends ++ ". Play people to earn points and climb the ranks. Games against the computer don't count.") ]
+                    ]
+                , viewMyRank board.ladder.you
+                , viewLadder model board.ladder
+                , viewPointsHelp board.ladder.ranks
+                , viewChampions board.ladder.champions
+                , viewAllTime model board.players
+                ]
+        )
+
+
+isMe : Model -> Int -> Bool
+isMe model id =
+    Maybe.map (.player >> .id) model.me == Just id
+
+
+viewLadder : Model -> Api.Ladder -> Html Msg
+viewLadder model ladder =
+    let
         row i s =
-            li [ classList [ ( "score", True ), ( "you", Maybe.map .id me == Just s.id ) ] ]
+            li [ classList [ ( "score", True ), ( "you", isMe model s.id ) ] ]
+                [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
+                , rankBadge "badge" s.rank
+                , div [ class "friend-text" ]
+                    [ strong [] [ text s.name ]
+                    , span [ class "muted small" ] [ text (s.rank.name ++ " · " ++ String.fromInt s.percent ++ "% won") ]
+                    ]
+                , div [ class "score-points" ]
+                    [ strong [ class "score-pct" ] [ text (String.fromInt s.points) ]
+                    , span [ class "muted small" ] [ text "points" ]
+                    ]
+                ]
+    in
+    div [ class "ladder" ]
+        [ if List.isEmpty ladder.players then
+            div [ class "games-empty" ] [ text "Nobody has points yet this season. Finish a game against a friend to be the first." ]
+
+          else
+            ol [ class "scores" ] (List.indexedMap row ladder.players)
+        , if Maybe.map (.player >> .claimed) model.me == Just False then
+            p [ class "muted" ] [ a [ class "friend-watch", A.href "/account" ] [ text "Claim your name" ], text " to be on the leaderboard. You keep the points you've earned." ]
+
+          else
+            text ""
+        ]
+
+
+rankBadge : String -> Api.Rank -> Html msg
+rankBadge kind rank =
+    img [ class kind, A.src ("/assets/badges/" ++ rank.badge ++ ".webp"), A.alt "", A.title rank.name ] []
+
+
+{-| Your rank this season and how far off the next one is.
+-}
+viewMyRank : Api.Standing -> Html Msg
+viewMyRank you =
+    div [ class "card my-rank" ]
+        [ rankBadge "badge badge-big" you.rank
+        , div [ class "my-rank-text" ]
+            [ span [ class "muted small" ] [ text "Your rank" ]
+            , h2 [] [ text you.rank.name ]
+            , p [] [ strong [] [ text (countPoints you.points) ] ]
+            , case you.next of
+                Just next ->
+                    let
+                        done =
+                            100 * toFloat (you.points - you.rank.from) / toFloat (max 1 (next.from - you.rank.from))
+                    in
+                    div []
+                        [ div [ class "rank-bar" ] [ span [ A.style "width" (String.fromFloat done ++ "%") ] [] ]
+                        , span [ class "muted small" ] [ text (String.fromInt (next.from - you.points) ++ " more to reach " ++ next.name) ]
+                        ]
+
+                Nothing ->
+                    span [ class "muted small" ] [ text "The top rank. There's nowhere left to climb!" ]
+            ]
+        ]
+
+
+countPoints : Int -> String
+countPoints n =
+    if n == 1 then
+        "1 point"
+
+    else
+        String.fromInt n ++ " points"
+
+
+{-| The numbers are `src/ladder.rs`'s.
+-}
+viewPointsHelp : List Api.Rank -> Html Msg
+viewPointsHelp ranks =
+    let
+        line what points =
+            li [] [ span [] [ text what ], strong [] [ text points ] ]
+    in
+    Html.details [ class "card points-help" ]
+        [ Html.summary [] [ text "How points and ranks work" ]
+        , ul [ class "points-list" ]
+            [ line "Win" "30"
+            , line "Draw" "20"
+            , line "Loss" "10"
+            , line "Each best move, up to 5 a game" "+1"
+            , line "Beating someone ranked higher, for each main rank above you (up to 15)" "+5"
+            ]
+        , p [ class "muted small" ] [ text "A best move is checkmate, or a move that was clearly better than anything else you could have played." ]
+        , p [ class "muted small" ] [ text "A loss or draw only earns points if the game lasts 20 moves, or ends in checkmate or stalemate. Points never go down, and everyone starts again at 0 each season." ]
+        , ul [ class "rank-grid" ]
+            (List.map (\r -> li [] [ rankBadge "badge" r, strong [] [ text r.name ], span [ class "muted small" ] [ text (String.fromInt r.from) ] ]) ranks)
+        ]
+
+
+viewChampions : List Api.Champion -> Html Msg
+viewChampions champions =
+    if List.isEmpty champions then
+        text ""
+
+    else
+        div [ class "ladder" ]
+            [ h2 [] [ text "Past champions" ]
+            , ul [ class "scores" ]
+                (List.map
+                    (\c ->
+                        li [ class "score" ]
+                            [ rankBadge "badge" c.rank
+                            , div [ class "friend-text" ] [ strong [] [ text c.name ], span [ class "muted small" ] [ text ("Season " ++ String.fromInt c.season ++ " · " ++ c.rank.name) ] ]
+                            , div [ class "score-points" ] [ strong [ class "score-pct" ] [ text (String.fromInt c.points) ], span [ class "muted small" ] [ text "points" ] ]
+                            ]
+                    )
+                    champions
+                )
+            ]
+
+
+viewAllTime : Model -> List Api.Score -> Html Msg
+viewAllTime model players =
+    let
+        row i s =
+            li [ classList [ ( "score", True ), ( "you", isMe model s.id ) ] ]
                 [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
                 , avatar s.name
                 , div [ class "friend-text" ]
                     [ strong [] [ text s.name ]
-                    , span [ class "muted small" ] [ text (wonLost s) ]
+                    , span [ class "muted small" ] [ text (record s) ]
                     ]
                 , strong [ class "score-pct" ] [ text (winPercent s) ]
                 ]
     in
-    div [ class "leaderboard rise" ]
-        [ div []
-            [ h1 [] [ text "Leaderboard" ]
-            , p [ class "muted" ] [ text "Wins out of wins and losses against other people. Draws and games against the computer don't count." ]
+    if List.isEmpty players then
+        text ""
+
+    else
+        div [ class "ladder" ]
+            [ div []
+                [ h2 [] [ text "All time" ]
+                , p [ class "muted small" ] [ text "The share of games won against other people. A draw counts as half a win." ]
+                ]
+            , ol [ class "scores" ] (List.indexedMap row players)
             ]
-        , case model.leaderboard of
-            Nothing ->
-                text ""
-
-            Just (Err e) ->
-                p [ class "form-error" ] [ text e ]
-
-            Just (Ok board) ->
-                if List.isEmpty board.players then
-                    div [ class "games-empty" ] [ text "Nobody's on the board yet. Claim your name and win a game against a friend to be the first." ]
-
-                else
-                    ol [ class "scores" ] (List.indexedMap row board.players)
-        , case me of
-            Just player ->
-                if player.claimed then
-                    text ""
-
-                else
-                    p [ class "muted" ] [ a [ class "friend-watch", A.href "/account" ] [ text "Claim your name" ], text " to be on the leaderboard. The games you've already played count." ]
-
-            Nothing ->
-                text ""
-        ]
 
 
 {-| Your win percentage, beside your name on the account page.
@@ -6120,12 +6312,12 @@ viewMyScore model =
                 (case board.you of
                     Just s ->
                         [ strong [ class "score-pct" ] [ text (winPercent s) ]
-                        , span [ class "muted small" ] [ text (wonLost s) ]
+                        , span [ class "muted small" ] [ text (record s) ]
                         ]
 
                     Nothing ->
                         [ strong [ class "score-pct" ] [ text "–" ]
-                        , span [ class "muted small" ] [ text "No wins or losses" ]
+                        , span [ class "muted small" ] [ text "No games yet" ]
                         ]
                 )
 
@@ -6135,12 +6327,21 @@ viewMyScore model =
 
 winPercent : Api.Score -> String
 winPercent s =
-    String.fromInt (round (100 * toFloat s.wins / toFloat (max 1 s.games))) ++ "%"
+    String.fromInt (round (100 * (toFloat s.wins + 0.5 * toFloat s.draws) / toFloat (max 1 s.games))) ++ "%"
 
 
-wonLost : Api.Score -> String
-wonLost s =
-    String.fromInt s.wins ++ " won, " ++ String.fromInt (s.games - s.wins) ++ " lost"
+record : Api.Score -> String
+record s =
+    String.fromInt s.wins
+        ++ " won, "
+        ++ (if s.draws > 0 then
+                String.fromInt s.draws ++ " drawn, "
+
+            else
+                ""
+           )
+        ++ String.fromInt (s.games - s.wins - s.draws)
+        ++ " lost"
 
 
 trophy : Html msg
@@ -6191,6 +6392,12 @@ viewAccount model =
                       else
                         button [ class "btn btn-ghost btn-small", E.onClick EditName ] [ pencil, text " Change name" ]
                     ]
+                , case model.leaderboard of
+                    Just (Ok board) ->
+                        viewMyRank board.ladder.you
+
+                    _ ->
+                        text ""
                 , case a.done of
                     Just d ->
                         section [ class "card done pop" ] [ h2 [] [ text "All set" ], p [] [ text d ], a_ "/" "Back to playing" ]

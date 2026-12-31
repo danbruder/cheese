@@ -17,6 +17,7 @@ use crate::db::{now_ms, Db};
 use crate::util::oops;
 use crate::game::{Game, Names, Status};
 use crate::friends;
+use crate::ladder;
 use crate::players;
 use crate::presence::Presence;
 use crate::store;
@@ -38,6 +39,10 @@ pub struct Room {
     /// The moves the coach is grading right now, so it starts once.
     ranking: Mutex<Option<Vec<String>>>,
 }
+
+/// Counting a game's best moves takes seconds of engine time: one at a time,
+/// so games being played don't feel it.
+static COUNTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 #[derive(Clone)]
 pub struct Hub {
@@ -162,8 +167,19 @@ impl Hub {
             json!({ "id": id, "you": calling.contains(&me), "them": them, "others": named(&others) })
         });
         let invited = if viewer == Some(game.creator) && them.is_none() { friends::invited(&conn, &game.id).ok().flatten() } else { None };
+        // Ranks, for people playing people.
+        let rank = |id: Option<i64>| id.filter(|_| game.bot.is_none()).and_then(|id| ladder::rank_of(&conn, id).ok());
+        let ranks = [("white", rank(game.white)), ("black", rank(game.black))];
+        let mine = viewer.filter(|v| game.status == Status::Over && game.side_of(*v).is_some());
+        let score = mine.and_then(|v| ladder::game_score(&conn, &game.id, v).ok().flatten());
         drop(conn);
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
+        for (side, rank) in ranks {
+            if let Some(rank) = rank.filter(|_| v[side].is_object()) {
+                v[side]["rank"] = rank;
+            }
+        }
+        v["score"] = json!(score);
         v["watchers"] = watchers;
         v["call"] = json!(call);
         v["friend"] = json!(friend);
@@ -317,7 +333,7 @@ impl Hub {
             if let Err(e) = res {
                 // A failed action may still have ended the game on time.
                 if g.status != before.status {
-                    g.save(&self.db.write())?;
+                    self.save_ended(&g)?;
                     drop(g);
                     self.changed(room);
                     self.presence.bump();
@@ -345,8 +361,12 @@ impl Hub {
             if let Some(n) = &new_game {
                 n.save(&self.db.write())?;
             }
-            g.save(&self.db.write())?;
             started_or_ended = g.status != before.status;
+            if started_or_ended && g.status == Status::Over {
+                self.save_ended(&g)?;
+            } else {
+                g.save(&self.db.write())?;
+            }
             if g.coached().is_some() {
                 store::forget_notes_after(&self.db.write(), &g.id, g.pos.moves.len())?;
                 if let Some(uci) = review.filter(|_| g.coached() == g.side_of(player)) {
@@ -366,6 +386,46 @@ impl Hub {
         self.changed(room);
         if started_or_ended {
             self.presence.bump();
+        }
+        Ok(())
+    }
+
+    /// Saves a game that just ended, with its points for the ladder.
+    fn save_ended(&self, g: &Game) -> Result<()> {
+        let mut conn = self.db.write();
+        let tx = conn.transaction()?;
+        g.save(&tx)?;
+        let waiting = ladder::score(&tx, g, ladder::season())?;
+        tx.commit()?;
+        if waiting {
+            self.count_best(g.id.clone(), g.pos.moves.clone());
+        }
+        Ok(())
+    }
+
+    /// Finds a finished game's best moves, then shows both players their points.
+    fn count_best(&self, id: String, moves: Vec<String>) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let Ok(_permit) = COUNTING.acquire().await else { return };
+            let Ok((white, black)) = tokio::task::spawn_blocking(move || ladder::best_moves(&moves)).await else { return };
+            if let Err(e) = ladder::save_best(&hub.db.write(), &id, white, black) {
+                tracing::error!(error = %e, "saving a game's best moves");
+            }
+            let room = hub.rooms.lock().unwrap().get(&id).cloned();
+            if let Some(room) = room {
+                let _ = room.tx.send(());
+            }
+        });
+    }
+
+    /// Picks up counts a restart cut short.
+    pub fn resume_counts(&self) -> Result<()> {
+        let conn = self.db.read();
+        for id in ladder::waiting(&conn)? {
+            if let Some(g) = Game::load(&conn, &id)? {
+                self.count_best(id, g.pos.moves);
+            }
         }
         Ok(())
     }
@@ -531,7 +591,7 @@ impl Hub {
                 let mut g = room.game.lock().unwrap();
                 let flagged = g.check_flag(now_ms());
                 if flagged {
-                    if let Err(e) = g.save(&hub.db.write()) {
+                    if let Err(e) = hub.save_ended(&g) {
                         tracing::error!(error = %e, "saving a flagged game");
                     }
                 }

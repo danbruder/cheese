@@ -838,6 +838,33 @@ button.name-row:hover .edit-hint { color: var(--gold); }
 .score-pct { font-family: var(--display); font-size: 1.5rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .my-score { flex: none; margin-left: auto; display: grid; justify-items: end; }
 .my-score .score-pct { font-size: 1.9rem; color: var(--gold); }
+.ladder { display: grid; gap: 12px; }
+.score-points { flex: none; margin-left: auto; display: grid; justify-items: end; }
+.score-points .small { line-height: 1.2; }
+.badge { flex: none; width: 48px; height: 48px; object-fit: contain; }
+.badge-big { width: 116px; height: 116px; filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45)); }
+.badge-small { width: 24px; height: 24px; object-fit: contain; }
+.my-rank { display: flex; align-items: center; gap: 20px; }
+.my-rank-text { flex: 1; min-width: 0; }
+.my-rank h2 { font-size: 1.6rem; }
+.my-rank p { margin: 0; }
+.rank-bar { height: 8px; margin: 10px 0 6px; border-radius: 4px; overflow: hidden; background: var(--surface-3); }
+.rank-bar span { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--gold-deep), var(--gold-hi)); }
+.points-help summary { cursor: pointer; font-weight: 600; }
+.points-list { list-style: none; margin: 14px 0; padding: 0; }
+.points-list li { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.rank-grid { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 18px 8px; }
+.rank-grid li { display: grid; justify-items: center; text-align: center; font-size: 0.86rem; }
+.rank-grid .badge { width: 76px; height: 76px; margin-bottom: 6px; }
+.game-score {
+  display: flex; align-items: center; gap: 14px; width: 100%; margin-top: 12px; padding: 10px 14px;
+  text-align: left; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line);
+}
+.game-score .badge { width: 64px; height: 64px; }
+.game-score > div { display: grid; min-width: 0; }
+.game-score.up { border-color: var(--gold); }
+.game-score.up .badge { animation: pop 0.6s var(--spring) both; }
+.score-gain { color: var(--gold); font-weight: 700; }
 .account-head > div { min-width: 0; }
 .account-head h1 { overflow-wrap: anywhere; }
 

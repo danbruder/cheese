@@ -2,55 +2,60 @@ module Api exposing
     ( Board
     , BoardInvite
     , Call
+    , Champion
     , ChatMessage
     , Clock
     , Friend
     , Game
+    , GameScore
     , Hint
     , Invite
+    , Ladder
     , Leaderboard
     , Live
-    , Played
-    , Ranks
     , Me
     , Note
+    , Played
     , Player
     , Prefs
+    , Rank
+    , Ranks
     , Score
     , Seat
     , ServerMsg(..)
     , Setup
+    , Standing
     , Status(..)
     , Summary
     , acceptFriend
-    , askFriend
-    , searchNames
     , addByLink
     , addFriend
     , answerInvite
+    , askFriend
     , claim
+    , createGame
     , declineBoard
     , deleteSetup
-    , inviteToBoard
-    , myBoard
-    , saveSetup
-    , setups
-    , createGame
+    , errorText
     , friendCode
     , friendLink
+    , gameDecoder
     , invite
+    , inviteToBoard
+    , isOffline
     , leaderboard
     , liveDecoder
-    , removeFriend
-    , errorText
-    , isOffline
-    , gameDecoder
     , me
     , moreGames
-    , serverMsgDecoder
+    , myBoard
     , prefsJson
+    , removeFriend
+    , saveSetup
+    , searchNames
+    , serverMsgDecoder
     , setName
     , setPrefs
+    , setups
     , signIn
     , signOut
     , summaryDecoder
@@ -123,6 +128,9 @@ type alias Seat =
     , claimed : Bool
     , online : Bool
     , bot : Bool
+
+    -- On the ladder, when both players are people.
+    , rank : Maybe Rank
     }
 
 
@@ -198,6 +206,9 @@ type alias Game =
     -- Your waiting game: the friend it's for, and whether they said not now.
     , invited : Maybe ( String, Bool )
     , watchers : Watchers
+
+    -- Once it's over: what you got for it on the ladder.
+    , score : Maybe GameScore
     }
 
 
@@ -426,11 +437,12 @@ summaryDecoder =
 
 seatDecoder : Decoder Seat
 seatDecoder =
-    D.map4 Seat
+    D.map5 Seat
         (D.field "name" D.string)
         (D.field "claimed" D.bool)
         (D.field "online" D.bool)
         (D.oneOf [ D.field "bot" D.bool, D.succeed False ])
+        (D.oneOf [ D.field "rank" (D.map Just rankDecoder), D.succeed Nothing ])
 
 
 clockDecoder : Decoder Clock
@@ -480,6 +492,7 @@ gameDecoder =
         |> maybe "friend" D.string
         |> maybe "invited" (D.map2 Tuple.pair (D.field "name" D.string) (D.field "declined" D.bool))
         |> andMap (D.oneOf [ D.field "watchers" watchersDecoder, D.succeed (Watchers 0 []) ])
+        |> maybe "score" gameScoreDecoder
 
 
 callDecoder : Decoder Call
@@ -772,37 +785,145 @@ deleteSetup id =
 -- LEADERBOARD
 
 
-{-| Someone's games won or lost against other people (no draws), and how many they won.
+{-| Someone's games against other people, ever, and how many they won and drew.
 -}
 type alias Score =
     { id : Int
     , name : String
     , wins : Int
+    , draws : Int
     , games : Int
     }
 
 
-{-| Claimed names, best first, and your own score once you've won or lost one.
+{-| All time: claimed names, best first, and your own score once you've
+finished a game. `ladder` is this season's.
 -}
 type alias Leaderboard =
     { players : List Score
     , you : Maybe Score
+    , ladder : Ladder
     }
+
+
+{-| `from` is the points it starts at, `badge` its picture's name.
+-}
+type alias Rank =
+    { name : String
+    , badge : String
+    , from : Int
+    }
+
+
+{-| Someone's season so far. `percent` is their share of games won.
+-}
+type alias Standing =
+    { id : Int
+    , name : String
+    , points : Int
+    , games : Int
+    , percent : Int
+    , rank : Rank
+    , next : Maybe Rank
+    }
+
+
+type alias Champion =
+    { season : Int
+    , name : String
+    , points : Int
+    , rank : Rank
+    }
+
+
+type alias Ladder =
+    { season : Int
+    , ends : String
+    , players : List Standing
+    , you : Standing
+    , ranks : List Rank
+    , champions : List Champion
+    }
+
+
+{-| What you got for a game. `best` is Nothing while the engine is still
+looking for best moves; `total` and `rank` are where the game took you.
+-}
+type alias GameScore =
+    { result : String
+    , base : Int
+    , bonus : Int
+    , best : Maybe Int
+    , points : Int
+    , total : Int
+    , rank : Rank
+    , up : Bool
+    }
+
+
+rankDecoder : Decoder Rank
+rankDecoder =
+    D.map3 Rank (D.field "name" D.string) (D.field "badge" D.string) (D.field "from" D.int)
+
+
+gameScoreDecoder : Decoder GameScore
+gameScoreDecoder =
+    D.map8 GameScore
+        (D.field "result" D.string)
+        (D.field "base" D.int)
+        (D.field "bonus" D.int)
+        (D.field "best" (D.nullable D.int))
+        (D.field "points" D.int)
+        (D.field "total" D.int)
+        (D.field "rank" rankDecoder)
+        (D.field "up" D.bool)
+
+
+ladderDecoder : Decoder Ladder
+ladderDecoder =
+    let
+        standing =
+            D.map7 Standing
+                (D.field "id" D.int)
+                (D.field "name" D.string)
+                (D.field "points" D.int)
+                (D.field "games" D.int)
+                (D.field "percent" D.int)
+                (D.field "rank" rankDecoder)
+                (D.field "next" (D.nullable rankDecoder))
+    in
+    D.map6 Ladder
+        (D.field "season" D.int)
+        (D.field "ends" D.string)
+        (D.field "players" (D.list standing))
+        (D.field "you" standing)
+        (D.field "ranks" (D.list rankDecoder))
+        (D.field "champions"
+            (D.list
+                (D.map4 Champion
+                    (D.field "season" D.int)
+                    (D.field "name" D.string)
+                    (D.field "points" D.int)
+                    (D.field "rank" rankDecoder)
+                )
+            )
+        )
 
 
 leaderboard : (Result String Leaderboard -> msg) -> Cmd msg
 leaderboard =
     let
         score =
-            D.map4 Score
+            D.map5 Score
                 (D.field "id" D.int)
                 (D.field "name" D.string)
                 (D.field "wins" D.int)
+                (D.field "draws" D.int)
                 (D.field "games" D.int)
     in
     rpc "leaderboard"
         (E.object [])
-        (D.map2 Leaderboard (D.field "players" (D.list score)) (D.field "you" (D.nullable score)))
+        (D.map3 Leaderboard (D.field "players" (D.list score)) (D.field "you" (D.nullable score)) (D.field "ladder" ladderDecoder))
 
 
 

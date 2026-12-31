@@ -130,7 +130,7 @@ fn uci(b: &Board, mv: Move) -> String {
 
 /// Chances of winning from a score, 0..1. Losing a pawn matters more in a
 /// level game than when you're already a rook up.
-fn chances(score: i32) -> f64 {
+pub fn chances(score: i32) -> f64 {
     let cp = score.clamp(-2000, 2000) as f64;
     1.0 / (1.0 + (-cp / 300.0).exp())
 }

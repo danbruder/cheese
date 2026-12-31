@@ -40,22 +40,24 @@ fn main() {
         let ok = Command::new("gzip").args(["-9", "-n", "-c"]).arg(&src).stdout(gz).status();
         assert!(ok.map(|s| s.success()).unwrap_or(false), "gzip failed for {name}");
     }
-    // Every piece set under static/pieces/<set>/, as a match on the served name.
-    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    // Every piece (static/pieces/<set>/) and rank badge (static/badges/), as a
+    // match on the served name.
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("static");
+    let list = |dir: PathBuf| {
+        let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        all.sort();
+        all
+    };
+    let mut files: Vec<_> = list(root.join("pieces")).into_iter().filter(|p| p.is_dir()).flat_map(list).collect();
+    files.extend(list(root.join("badges")));
     let mut arms = String::new();
-    let mut sets: Vec<_> = std::fs::read_dir(root.join("static/pieces")).unwrap().flatten().filter(|e| e.path().is_dir()).collect();
-    sets.sort_by_key(|e| e.file_name());
-    for set in sets {
-        let mut files: Vec<_> = std::fs::read_dir(set.path()).unwrap().flatten().map(|e| e.path()).collect();
-        files.sort();
-        for f in files.into_iter().filter(|f| f.extension().is_some_and(|x| x == "svg")) {
-            let name = format!("pieces/{}/{}", set.file_name().to_string_lossy(), f.file_name().unwrap().to_string_lossy());
-            arms.push_str(&format!("        {name:?} => Some(include_bytes!({:?})),\n", f.display().to_string()));
-        }
+    for f in files.into_iter().filter(|f| f.extension().is_some_and(|x| x == "svg" || x == "webp")) {
+        let name = f.strip_prefix(&root).unwrap().display().to_string();
+        arms.push_str(&format!("        {name:?} => Some(include_bytes!({:?})),\n", f.display().to_string()));
     }
     std::fs::write(
-        out_dir.join("pieces.rs"),
-        format!("pub fn piece(name: &str) -> Option<&'static [u8]> {{\n    match name {{\n{arms}        _ => None,\n    }}\n}}\n"),
+        out_dir.join("embedded.rs"),
+        format!("pub fn embedded(name: &str) -> Option<&'static [u8]> {{\n    match name {{\n{arms}        _ => None,\n    }}\n}}\n"),
     )
     .unwrap();
 
