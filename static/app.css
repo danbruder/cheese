@@ -831,6 +831,8 @@ button.name-row:hover .edit-hint { color: var(--gold); }
   background: var(--surface);
   border: 1px solid var(--line);
 }
+a.score { color: inherit; text-decoration: none; transition: background 0.2s; }
+a.score:hover { background: var(--surface-2); }
 .score.you { border-color: var(--gold); background: var(--surface-2); }
 .score .avatar { width: 38px; height: 38px; font-size: 1rem; }
 .score-rank { flex: none; min-width: 26px; text-align: center; color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }

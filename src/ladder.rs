@@ -14,6 +14,8 @@ use crate::chess::{Position, Side};
 use crate::coach::chances;
 use crate::engine::{analyse, is_capture};
 use crate::game::{Game, Status};
+use crate::leaderboard;
+use crate::players;
 
 const WIN: i64 = 30;
 const DRAW: i64 = 20;
@@ -251,6 +253,11 @@ struct Standing {
 }
 
 impl Standing {
+    /// Nothing played this season.
+    fn new(id: i64, name: &str, claimed: bool) -> Standing {
+        Standing { id, name: name.into(), claimed, points: 0, wins: 0, draws: 0, games: 0 }
+    }
+
     /// The share of games won, a draw being half a win (as `leaderboard.rs`).
     fn percent(&self) -> i64 {
         if self.games == 0 {
@@ -285,9 +292,15 @@ fn standings(conn: &Connection, season: i64) -> Result<Vec<Standing>> {
 /// This season's ladder (claimed names only), where you are, and who won the
 /// seasons before (more than one if they finished level).
 pub fn view(conn: &Connection, me: i64, my_name: &str, season: i64, limit: usize) -> Result<Value> {
-    let all = standings(conn, season)?;
-    let nobody = Standing { id: me, name: my_name.into(), claimed: false, points: 0, wins: 0, draws: 0, games: 0 };
+    let mut all = standings(conn, season)?;
+    let nobody = Standing::new(me, my_name, false);
     let you = all.iter().find(|s| s.id == me).unwrap_or(&nobody).json();
+    // Anyone who's ever finished a game has a rank, if only the first one.
+    for e in leaderboard::board(conn, me, limit)?.players {
+        if !all.iter().any(|s| s.id == e.id) {
+            all.push(Standing::new(e.id, &e.name, true));
+        }
+    }
     let mut champions = vec![];
     for past in (1..season).rev() {
         let mut then = standings(conn, past)?;
@@ -305,6 +318,28 @@ pub fn view(conn: &Connection, me: i64, my_name: &str, season: i64, limit: usize
         "ranks": RANKS.iter().map(rank_json).collect::<Vec<_>>(),
         "champions": champions,
     }))
+}
+
+/// A player's page: this season, all time, and the seasons before. Only for
+/// claimed names (and yourself): a guest's name isn't anyone else's to see.
+pub fn player(conn: &Connection, me: i64, id: i64, season: i64) -> Result<Option<Value>> {
+    let Some(p) = players::get(conn, id)?.filter(|p| p.claimed() || p.id == me) else { return Ok(None) };
+    let now = standings(conn, season)?.into_iter().find(|s| s.id == id).unwrap_or_else(|| Standing::new(id, &p.name, true));
+    let mut past = vec![];
+    for n in (1..season).rev() {
+        let then = standings(conn, n)?;
+        let top = then.iter().filter(|s| s.claimed).map(|s| s.points).max();
+        if let Some(s) = then.iter().find(|s| s.id == id) {
+            let champion = s.claimed && s.points > 0 && Some(s.points) == top;
+            past.push(json!({"season": n, "points": s.points, "rank": rank_json(&RANKS[rank_at(s.points)]), "champion": champion}));
+        }
+    }
+    Ok(Some(json!({
+        "season": season,
+        "standing": now.json(),
+        "allTime": leaderboard::board(conn, id, 0)?.you,
+        "past": past,
+    })))
 }
 
 #[cfg(test)]
@@ -439,6 +474,18 @@ mod tests {
         assert_eq!((&v["you"]["points"], &v["you"]["next"]["name"]), (&json!(0), &json!("Bronze II")));
         assert_eq!(v["champions"].as_array().unwrap().len(), 1);
         assert_eq!((&v["champions"][0]["name"], &v["champions"][0]["points"]), (&json!("Ann"), &json!(40)));
+        // Everyone on the leaderboard is there from the start of a season.
+        let v = view(&c, guest, "Guest", 3, 10).unwrap();
+        let bo_row = v["players"].as_array().unwrap().iter().find(|p| p["name"] == "Bo").unwrap();
+        assert_eq!((&bo_row["points"], &bo_row["rank"]["name"]), (&json!(0), &json!("Bronze I")));
+        // Their pages.
+        let v = player(&c, guest, ann, 2).unwrap().unwrap();
+        assert_eq!((&v["standing"]["points"], &v["allTime"]["games"]), (&json!(10), &json!(3)));
+        assert_eq!((&v["past"][0]["points"], &v["past"][0]["champion"]), (&json!(40), &json!(true)));
+        assert_eq!(player(&c, guest, bo, 2).unwrap().unwrap()["past"][0]["champion"], false);
+        assert!(player(&c, ann, guest, 2).unwrap().is_none(), "guests have no page");
+        assert!(player(&c, guest, guest, 2).unwrap().is_some(), "but their own");
+        assert!(player(&c, ann, 999, 2).unwrap().is_none());
         // Signing in brings the guest's points along.
         merge(&c, guest, bo).unwrap();
         assert_eq!(total(&c, bo, 1).unwrap(), 40);

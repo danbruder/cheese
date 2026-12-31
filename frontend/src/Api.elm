@@ -15,9 +15,11 @@ module Api exposing
     , Live
     , Me
     , Note
+    , PastSeason
     , Played
     , Player
     , Prefs
+    , Profile
     , Rank
     , Ranks
     , Score
@@ -48,6 +50,7 @@ module Api exposing
     , me
     , moreGames
     , myBoard
+    , player
     , prefsJson
     , removeFriend
     , saveSetup
@@ -793,6 +796,9 @@ type alias Score =
     , wins : Int
     , draws : Int
     , games : Int
+
+    -- This season's; not sent with your own.
+    , rank : Maybe Rank
     }
 
 
@@ -879,24 +885,75 @@ gameScoreDecoder =
         (D.field "up" D.bool)
 
 
+{-| Someone's page: this season, all time, and the seasons before.
+-}
+type alias Profile =
+    { season : Int
+    , standing : Standing
+    , allTime : Maybe Score
+    , past : List PastSeason
+    }
+
+
+type alias PastSeason =
+    { season : Int
+    , points : Int
+    , rank : Rank
+    , champion : Bool
+    }
+
+
+player : Int -> (Result String Profile -> msg) -> Cmd msg
+player id =
+    rpc "player"
+        (E.object [ ( "id", E.int id ) ])
+        (D.map4 Profile
+            (D.field "season" D.int)
+            (D.field "standing" standingDecoder)
+            (D.field "allTime" (D.nullable scoreDecoder))
+            (D.field "past"
+                (D.list
+                    (D.map4 PastSeason
+                        (D.field "season" D.int)
+                        (D.field "points" D.int)
+                        (D.field "rank" rankDecoder)
+                        (D.field "champion" D.bool)
+                    )
+                )
+            )
+        )
+
+
+scoreDecoder : Decoder Score
+scoreDecoder =
+    D.map6 Score
+        (D.field "id" D.int)
+        (D.field "name" D.string)
+        (D.field "wins" D.int)
+        (D.field "draws" D.int)
+        (D.field "games" D.int)
+        (D.maybe (D.field "rank" rankDecoder))
+
+
+standingDecoder : Decoder Standing
+standingDecoder =
+    D.map7 Standing
+        (D.field "id" D.int)
+        (D.field "name" D.string)
+        (D.field "points" D.int)
+        (D.field "games" D.int)
+        (D.field "percent" D.int)
+        (D.field "rank" rankDecoder)
+        (D.field "next" (D.nullable rankDecoder))
+
+
 ladderDecoder : Decoder Ladder
 ladderDecoder =
-    let
-        standing =
-            D.map7 Standing
-                (D.field "id" D.int)
-                (D.field "name" D.string)
-                (D.field "points" D.int)
-                (D.field "games" D.int)
-                (D.field "percent" D.int)
-                (D.field "rank" rankDecoder)
-                (D.field "next" (D.nullable rankDecoder))
-    in
     D.map6 Ladder
         (D.field "season" D.int)
         (D.field "ends" D.string)
-        (D.field "players" (D.list standing))
-        (D.field "you" standing)
+        (D.field "players" (D.list standingDecoder))
+        (D.field "you" standingDecoder)
         (D.field "ranks" (D.list rankDecoder))
         (D.field "champions"
             (D.list
@@ -912,18 +969,9 @@ ladderDecoder =
 
 leaderboard : (Result String Leaderboard -> msg) -> Cmd msg
 leaderboard =
-    let
-        score =
-            D.map5 Score
-                (D.field "id" D.int)
-                (D.field "name" D.string)
-                (D.field "wins" D.int)
-                (D.field "draws" D.int)
-                (D.field "games" D.int)
-    in
     rpc "leaderboard"
         (E.object [])
-        (D.map3 Leaderboard (D.field "players" (D.list score)) (D.field "you" (D.nullable score)) (D.field "ladder" ladderDecoder))
+        (D.map3 Leaderboard (D.field "players" (D.list scoreDecoder)) (D.field "you" (D.nullable scoreDecoder)) (D.field "ladder" ladderDecoder))
 
 
 

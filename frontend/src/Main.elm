@@ -129,6 +129,7 @@ type Route
     | Play String
     | Account
     | Leaderboard
+    | PlayerPage Int
     | FriendLink String
     | MyBoard
     | FreeBoard String
@@ -143,6 +144,7 @@ route url =
             , P.map Play (P.s "g" </> P.string)
             , P.map Account (P.s "account")
             , P.map Leaderboard (P.s "leaderboard")
+            , P.map PlayerPage (P.s "player" </> P.int)
             , P.map FriendLink (P.s "f" </> P.string)
             , P.map MyBoard (P.s "board")
             , P.map FreeBoard (P.s "b" </> P.string)
@@ -187,6 +189,7 @@ type alias Model =
     , free : Maybe FreeState
     , account : AccountForm
     , leaderboard : Maybe (Result String Api.Leaderboard)
+    , profile : Maybe (Result String Api.Profile)
     , toast : Maybe ( Int, String )
     , toastSeq : Int
 
@@ -409,6 +412,7 @@ init flags url key =
             , free = Nothing
             , account = emptyAccount
             , leaderboard = Nothing
+            , profile = Nothing
             , toast = Nothing
             , toastSeq = 0
             , ringing = Nothing
@@ -461,7 +465,7 @@ enter r model =
                 )
 
         _ ->
-            ( { model | route = r, play = Nothing, free = Nothing, account = { emptyAccount | name = name }, friendLink = Nothing, adding = False, removing = Nothing }
+            ( { model | route = r, play = Nothing, free = Nothing, account = { emptyAccount | name = name }, friendLink = Nothing, profile = Nothing, adding = False, removing = Nothing }
             , Cmd.batch
                 [ case r of
                     FriendLink code ->
@@ -469,6 +473,9 @@ enter r model =
 
                     Leaderboard ->
                         Api.leaderboard GotLeaderboard
+
+                    PlayerPage id ->
+                        Api.player id GotProfile
 
                     Account ->
                         Api.leaderboard GotLeaderboard
@@ -566,6 +573,7 @@ type Msg
     | SendChat
     | LiveMessage D.Value
     | GotLeaderboard (Result String Api.Leaderboard)
+    | GotProfile (Result String Api.Profile)
     | GotFriendCode (Result String String)
     | CopyFriendLink
     | UncopyFriendLink
@@ -1221,6 +1229,9 @@ update msg model =
 
                 Err _ ->
                     ( model, checkVersion () )
+
+        GotProfile r ->
+            ( { model | profile = Just r }, Cmd.none )
 
         GotLeaderboard r ->
             ( { model | leaderboard = Just r }, Cmd.none )
@@ -2589,6 +2600,9 @@ view model =
                     Leaderboard ->
                         viewLeaderboard model
 
+                    PlayerPage _ ->
+                        viewProfile model
+
                     FriendLink code ->
                         viewFriendLink model code
 
@@ -2632,6 +2646,14 @@ pageTitle model =
 
         Leaderboard ->
             "Leaderboard · Cheese"
+
+        PlayerPage _ ->
+            case model.profile of
+                Just (Ok p) ->
+                    p.standing.name ++ " · Cheese"
+
+                _ ->
+                    "Cheese"
 
         FreeBoard _ ->
             (model.free |> Maybe.andThen .board |> Maybe.map freeTitle |> Maybe.withDefault boardName) ++ " · Cheese"
@@ -6143,11 +6165,81 @@ viewLeaderboard model =
                     [ h1 [] [ text "Leaderboard" ]
                     , p [ class "muted" ] [ text ("Season " ++ String.fromInt board.ladder.season ++ ", until " ++ board.ladder.ends ++ ". Play people to earn points and climb the ranks. Games against the computer don't count.") ]
                     ]
-                , viewMyRank board.ladder.you
+                , viewRank "Your rank" board.ladder.you
                 , viewLadder model board.ladder
                 , viewPointsHelp board.ladder.ranks
                 , viewChampions board.ladder.champions
                 , viewAllTime model board.players
+                ]
+        )
+
+
+{-| A row on the leaderboard: it opens the player's page.
+-}
+scoreRow : Model -> Int -> List (Html Msg) -> Html Msg
+scoreRow model id =
+    a [ classList [ ( "score", True ), ( "you", isMe model id ) ], A.href ("/player/" ++ String.fromInt id) ]
+        >> List.singleton
+        >> li []
+
+
+{-| A player's page (`/player/{id}`), from the leaderboard.
+-}
+viewProfile : Model -> Html Msg
+viewProfile model =
+    div [ class "leaderboard rise" ]
+        (case model.profile of
+            Nothing ->
+                []
+
+            Just (Err e) ->
+                [ p [ class "form-error" ] [ text e ], a_ "/leaderboard" "See the leaderboard" ]
+
+            Just (Ok p) ->
+                [ div [ class "account-head" ]
+                    [ avatar p.standing.name
+                    , div []
+                        [ h1 [] [ text p.standing.name ]
+                        , span [ class "muted small" ] [ text (Maybe.map record p.allTime |> Maybe.withDefault "No games yet") ]
+                        ]
+                    , case p.allTime of
+                        Just s ->
+                            div [ class "my-score" ] [ strong [ class "score-pct" ] [ text (winPercent s) ], span [ class "muted small" ] [ text "won, all time" ] ]
+
+                        Nothing ->
+                            text ""
+                    ]
+                , viewRank ("Season " ++ String.fromInt p.season) p.standing
+                , if List.isEmpty p.past then
+                    text ""
+
+                  else
+                    div [ class "ladder" ]
+                        [ h2 [] [ text "Past seasons" ]
+                        , ul [ class "scores" ]
+                            (List.map
+                                (\s ->
+                                    li [ class "score" ]
+                                        [ rankBadge "badge" s.rank
+                                        , div [ class "friend-text" ]
+                                            [ strong [] [ text ("Season " ++ String.fromInt s.season) ]
+                                            , span [ class "muted small" ]
+                                                [ text
+                                                    (if s.champion then
+                                                        s.rank.name ++ " · Champion"
+
+                                                     else
+                                                        s.rank.name
+                                                    )
+                                                ]
+                                            ]
+                                        , div [ class "score-points" ] [ strong [ class "score-pct" ] [ text (String.fromInt s.points) ], span [ class "muted small" ] [ text "points" ] ]
+                                        ]
+                                )
+                                p.past
+                            )
+                        ]
+                , a [ class "friend-watch", A.href "/leaderboard" ] [ text "See the leaderboard" ]
                 ]
         )
 
@@ -6161,12 +6253,23 @@ viewLadder : Model -> Api.Ladder -> Html Msg
 viewLadder model ladder =
     let
         row i s =
-            li [ classList [ ( "score", True ), ( "you", isMe model s.id ) ] ]
+            scoreRow model
+                s.id
                 [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
                 , rankBadge "badge" s.rank
                 , div [ class "friend-text" ]
                     [ strong [] [ text s.name ]
-                    , span [ class "muted small" ] [ text (s.rank.name ++ " · " ++ String.fromInt s.percent ++ "% won") ]
+                    , span [ class "muted small" ]
+                        [ text
+                            (s.rank.name
+                                ++ (if s.games == 0 then
+                                        " · No games yet"
+
+                                    else
+                                        " · " ++ String.fromInt s.percent ++ "% won"
+                                   )
+                            )
+                        ]
                     ]
                 , div [ class "score-points" ]
                     [ strong [ class "score-pct" ] [ text (String.fromInt s.points) ]
@@ -6193,14 +6296,14 @@ rankBadge kind rank =
     img [ class kind, A.src ("/assets/badges/" ++ rank.badge ++ ".webp"), A.alt "", A.title rank.name ] []
 
 
-{-| Your rank this season and how far off the next one is.
+{-| Someone's rank this season and how far off the next one is.
 -}
-viewMyRank : Api.Standing -> Html Msg
-viewMyRank you =
+viewRank : String -> Api.Standing -> Html Msg
+viewRank whose you =
     div [ class "card my-rank" ]
         [ rankBadge "badge badge-big" you.rank
         , div [ class "my-rank-text" ]
-            [ span [ class "muted small" ] [ text "Your rank" ]
+            [ span [ class "muted small" ] [ text whose ]
             , h2 [] [ text you.rank.name ]
             , p [] [ strong [] [ text (countPoints you.points) ] ]
             , case you.next of
@@ -6279,9 +6382,10 @@ viewAllTime : Model -> List Api.Score -> Html Msg
 viewAllTime model players =
     let
         row i s =
-            li [ classList [ ( "score", True ), ( "you", isMe model s.id ) ] ]
+            scoreRow model
+                s.id
                 [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
-                , avatar s.name
+                , Maybe.map (rankBadge "badge") s.rank |> Maybe.withDefault (avatar s.name)
                 , div [ class "friend-text" ]
                     [ strong [] [ text s.name ]
                     , span [ class "muted small" ] [ text (record s) ]
@@ -6394,7 +6498,7 @@ viewAccount model =
                     ]
                 , case model.leaderboard of
                     Just (Ok board) ->
-                        viewMyRank board.ladder.you
+                        viewRank "Your rank" board.ladder.you
 
                     _ ->
                         text ""

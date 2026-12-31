@@ -41,7 +41,7 @@ Backend (`src/`):
   (`viewPointsHelp`) repeats them. Best moves are counted afterwards by the
   engine (`hub::count_best`; `best` is NULL until then, and a restart picks
   it up). Only clear ones count: the engine is right about those, not about
-  close calls.
+  close calls. `player` is someone's page (`/player/{id}`, `viewProfile`).
 - `leaderboard.rs`: each claimed name's share of games won against people,
   all time, a draw being half a win (`/leaderboard`, with the ladder), and
   your own for the account page.
