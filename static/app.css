@@ -853,8 +853,7 @@ a.score:hover { background: var(--surface-2); }
 .rank-bar { height: 8px; margin: 10px 0 6px; border-radius: 4px; overflow: hidden; background: var(--surface-3); }
 .rank-bar span { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--gold-deep), var(--gold-hi)); }
 .points-help summary { cursor: pointer; font-weight: 600; }
-.points-list { list-style: none; margin: 14px 0; padding: 0; }
-.points-list li { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.points-help .formula { padding: 10px 14px; border-radius: 10px; background: var(--surface-2); font-weight: 600; }
 .rank-grid { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 18px 8px; }
 .rank-grid li { display: grid; justify-items: center; text-align: center; font-size: 0.86rem; }
 .rank-grid .badge { width: 76px; height: 76px; margin-bottom: 6px; }

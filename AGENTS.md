@@ -33,18 +33,18 @@ Backend (`src/`):
   see is `boards::NAME` here and `boardName` in `Main.elm`. Check and
   checkmate there are worked out in the page (`Chess.alarm`), as the engine
   won't take odd positions.
-- `ladder.rs`: the season ladder. Every finished game between two people
-  gives both points (`scores`, one row each, written with the game's end by
-  `hub::save_ended`); the total is a rank (`RANKS`, pictures in
-  `static/badges/`). Its rules, seasons (quarters of the year) and all the
-  numbers are at the top of the file; the page's "How points work"
-  (`viewPointsHelp`) repeats them. Best moves are counted afterwards by the
-  engine (`hub::count_best`; `best` is NULL until then, and a restart picks
-  it up). Only clear ones count: the engine is right about those, not about
-  close calls. `player` is someone's page (`/player/{id}`, `viewProfile`).
-- `leaderboard.rs`: each claimed name's share of games won against people,
-  all time, a draw being half a win (`/leaderboard`, with the ladder), and
-  your own for the account page.
+- `ladder.rs`: CPP, the ranking Dan's son made: a percentage from someone's
+  all-time record, and the rank it gives after 15 games (`RANKS`, pictures in
+  `static/badges/`). Its numbers are at the top of the file; the page's "How
+  CPP and ranks work" (`viewCppHelp`) repeats them. The engine counts best
+  moves after a game (`hub::count_best`, saved in `best_moves`), and at
+  start-up for any finished game without a count. Only clear ones count: the
+  engine is right about those, not about close calls. `player` is someone's
+  page (`/player/{id}`, `viewProfile`). The `scores` table is from a points
+  ladder this replaced; nothing uses it.
+- `leaderboard.rs`: the records CPP and win percentages come from, only games
+  between people. Win percentage (a draw is half a win) is worked out in
+  `Main.elm`.
 - `presence.rs`: who has a page open (`/live` socket, one per page), and the
   pulse that makes every live socket send a fresh `api::live_view`. Bump it
   when anything in that view changes.

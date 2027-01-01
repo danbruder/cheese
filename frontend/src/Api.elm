@@ -2,7 +2,6 @@ module Api exposing
     ( Board
     , BoardInvite
     , Call
-    , Champion
     , ChatMessage
     , Clock
     , Friend
@@ -10,23 +9,19 @@ module Api exposing
     , GameScore
     , Hint
     , Invite
-    , Ladder
     , Leaderboard
     , Live
     , Me
     , Note
-    , PastSeason
     , Played
     , Player
     , Prefs
-    , Profile
     , Rank
     , Ranks
     , Score
     , Seat
     , ServerMsg(..)
     , Setup
-    , Standing
     , Status(..)
     , Summary
     , acceptFriend
@@ -132,7 +127,7 @@ type alias Seat =
     , online : Bool
     , bot : Bool
 
-    -- On the ladder, when both players are people.
+    -- When both players are people.
     , rank : Maybe Rank
     }
 
@@ -210,7 +205,7 @@ type alias Game =
     , invited : Maybe ( String, Bool )
     , watchers : Watchers
 
-    -- Once it's over: what you got for it on the ladder.
+    -- Once it's over: what it did for your CPP.
     , score : Maybe GameScore
     }
 
@@ -788,190 +783,107 @@ deleteSetup id =
 -- LEADERBOARD
 
 
-{-| Someone's games against other people, ever, and how many they won and drew.
+{-| Someone's record against other people, all time, and the rank it gives
+them. `cpp` is a percentage to two places; `progress` (0 to 100) and `next`
+are how far off the next rank is.
 -}
 type alias Score =
     { id : Int
     , name : String
     , wins : Int
     , draws : Int
-    , games : Int
-
-    -- This season's; not sent with your own.
-    , rank : Maybe Rank
+    , losses : Int
+    , best : Int
+    , cpp : String
+    , rank : Rank
+    , ranked : Bool
+    , progress : Float
+    , next : String
     }
 
 
-{-| All time: claimed names, best first, and your own score once you've
-finished a game. `ladder` is this season's.
+{-| Claimed names, best first, then those without a rank yet. `ranks` says
+what CPP each rank starts from.
 -}
 type alias Leaderboard =
     { players : List Score
-    , you : Maybe Score
-    , ladder : Ladder
+    , you : Score
+    , ranks : List ( Rank, String )
     }
 
 
-{-| `from` is the points it starts at, `badge` its picture's name.
+{-| `badge` is its picture's name.
 -}
 type alias Rank =
     { name : String
     , badge : String
-    , from : Int
     }
 
 
-{-| Someone's season so far. `percent` is their share of games won.
--}
-type alias Standing =
-    { id : Int
-    , name : String
-    , points : Int
-    , games : Int
-    , percent : Int
-    , rank : Rank
-    , next : Maybe Rank
-    }
-
-
-type alias Champion =
-    { season : Int
-    , name : String
-    , points : Int
-    , rank : Rank
-    }
-
-
-type alias Ladder =
-    { season : Int
-    , ends : String
-    , players : List Standing
-    , you : Standing
-    , ranks : List Rank
-    , champions : List Champion
-    }
-
-
-{-| What you got for a game. `best` is Nothing while the engine is still
-looking for best moves; `total` and `rank` are where the game took you.
+{-| What a game did for you. `best` is Nothing while the engine is still
+looking for best moves, `change` for your first game, and `placement` once
+you have a rank.
 -}
 type alias GameScore =
     { result : String
-    , base : Int
-    , bonus : Int
     , best : Maybe Int
-    , points : Int
-    , total : Int
+    , cpp : String
+    , change : Maybe String
     , rank : Rank
+    , placed : Bool
     , up : Bool
+    , placement : Maybe String
     }
 
 
 rankDecoder : Decoder Rank
 rankDecoder =
-    D.map3 Rank (D.field "name" D.string) (D.field "badge" D.string) (D.field "from" D.int)
+    D.map2 Rank (D.field "name" D.string) (D.field "badge" D.string)
 
 
 gameScoreDecoder : Decoder GameScore
 gameScoreDecoder =
     D.map8 GameScore
         (D.field "result" D.string)
-        (D.field "base" D.int)
-        (D.field "bonus" D.int)
         (D.field "best" (D.nullable D.int))
-        (D.field "points" D.int)
-        (D.field "total" D.int)
+        (D.field "cpp" D.string)
+        (D.field "change" (D.nullable D.string))
         (D.field "rank" rankDecoder)
+        (D.field "placed" D.bool)
         (D.field "up" D.bool)
+        (D.field "placement" (D.nullable D.string))
 
 
-{-| Someone's page: this season, all time, and the seasons before.
--}
-type alias Profile =
-    { season : Int
-    , standing : Standing
-    , allTime : Maybe Score
-    , past : List PastSeason
-    }
-
-
-type alias PastSeason =
-    { season : Int
-    , points : Int
-    , rank : Rank
-    , champion : Bool
-    }
-
-
-player : Int -> (Result String Profile -> msg) -> Cmd msg
+player : Int -> (Result String Score -> msg) -> Cmd msg
 player id =
-    rpc "player"
-        (E.object [ ( "id", E.int id ) ])
-        (D.map4 Profile
-            (D.field "season" D.int)
-            (D.field "standing" standingDecoder)
-            (D.field "allTime" (D.nullable scoreDecoder))
-            (D.field "past"
-                (D.list
-                    (D.map4 PastSeason
-                        (D.field "season" D.int)
-                        (D.field "points" D.int)
-                        (D.field "rank" rankDecoder)
-                        (D.field "champion" D.bool)
-                    )
-                )
-            )
-        )
+    rpc "player" (E.object [ ( "id", E.int id ) ]) scoreDecoder
 
 
 scoreDecoder : Decoder Score
 scoreDecoder =
-    D.map6 Score
-        (D.field "id" D.int)
-        (D.field "name" D.string)
-        (D.field "wins" D.int)
-        (D.field "draws" D.int)
-        (D.field "games" D.int)
-        (D.maybe (D.field "rank" rankDecoder))
-
-
-standingDecoder : Decoder Standing
-standingDecoder =
-    D.map7 Standing
-        (D.field "id" D.int)
-        (D.field "name" D.string)
-        (D.field "points" D.int)
-        (D.field "games" D.int)
-        (D.field "percent" D.int)
-        (D.field "rank" rankDecoder)
-        (D.field "next" (D.nullable rankDecoder))
-
-
-ladderDecoder : Decoder Ladder
-ladderDecoder =
-    D.map6 Ladder
-        (D.field "season" D.int)
-        (D.field "ends" D.string)
-        (D.field "players" (D.list standingDecoder))
-        (D.field "you" standingDecoder)
-        (D.field "ranks" (D.list rankDecoder))
-        (D.field "champions"
-            (D.list
-                (D.map4 Champion
-                    (D.field "season" D.int)
-                    (D.field "name" D.string)
-                    (D.field "points" D.int)
-                    (D.field "rank" rankDecoder)
-                )
-            )
-        )
+    D.succeed Score
+        |> field "id" D.int
+        |> field "name" D.string
+        |> field "wins" D.int
+        |> field "draws" D.int
+        |> field "losses" D.int
+        |> field "best" D.int
+        |> field "cpp" D.string
+        |> field "rank" rankDecoder
+        |> field "ranked" D.bool
+        |> field "progress" D.float
+        |> field "next" D.string
 
 
 leaderboard : (Result String Leaderboard -> msg) -> Cmd msg
 leaderboard =
     rpc "leaderboard"
         (E.object [])
-        (D.map3 Leaderboard (D.field "players" (D.list scoreDecoder)) (D.field "you" (D.nullable scoreDecoder)) (D.field "ladder" ladderDecoder))
+        (D.map3 Leaderboard
+            (D.field "players" (D.list scoreDecoder))
+            (D.field "you" scoreDecoder)
+            (D.field "ranks" (D.list (D.map2 Tuple.pair (D.field "rank" rankDecoder) (D.field "from" D.string))))
+        )
 
 
 

@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let app = App::new(db, piper, secure);
-    app.hub.resume_counts()?;
+    app.hub.count_waiting()?;
     let port = env("PORT").unwrap_or_else(|| "8080".into());
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -704,8 +704,7 @@ mod tests {
         assert_eq!(friends::list(&app.db.read(), me).unwrap()[0].status, "incoming");
         send(&app, rpc_req("removeFriend", json!({"id": friends::list(&app.db.read(), me).unwrap()[0].id}), Some(&c))).await;
         let (s, _, v) = send(&app, rpc_req("leaderboard", json!({}), Some(&c))).await;
-        assert_eq!((s, &v["players"], &v["you"]), (StatusCode::OK, &json!([]), &Value::Null));
-        assert_eq!((&v["ladder"]["players"], &v["ladder"]["you"]["rank"]["name"]), (&json!([]), &json!("Bronze I")));
+        assert_eq!((s, &v["players"], &v["you"]["rank"]["name"]), (StatusCode::OK, &json!([]), &json!("Unranked")));
         let wrong = || rpc_req("signIn", json!({"name": "Dan", "password": "nope"}), Some(&c2));
         let (s, _, v) = send(&app, wrong()).await;
         assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some(players::WRONG)));

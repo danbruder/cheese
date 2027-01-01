@@ -38,11 +38,10 @@ the embedded Elm app. Deployed on litehouse.
   connection, the home page still offers the computer: the rules, engine
   and coach are the same Rust code built to WebAssembly (`local/`), and
   those games are saved in the browser ("On this device").
-- **Leaderboard.** Finished games between people earn points towards a rank,
-  from Bronze I to Ultimate Phase, with a badge. Points only go up, and each
-  season (three months) starts again at 0. `/leaderboard` has this season's
-  ladder, past champions, and everyone's all-time share of games won (a draw
-  is half a win). Games against the computer and aborted games don't count.
+- **Leaderboard.** `/leaderboard` ranks claimed names by CPP: wins out of
+  wins and losses, raised by best moves. After 15 games you get a rank, from
+  Bronze I to Ultimate Phase, with a badge. Win percentage is there too (a
+  draw is half a win). Games against the computer and aborted games don't count.
 - **Video calls.** The camera by your opponent's name calls them: a bubble
   beside the board, a strip above it on a phone, or half or all of the
   screen. [Piper](https://github.com/danbruder/piper) carries the call; the

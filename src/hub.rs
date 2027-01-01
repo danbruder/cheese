@@ -171,7 +171,7 @@ impl Hub {
         let rank = |id: Option<i64>| id.filter(|_| game.bot.is_none()).and_then(|id| ladder::rank_of(&conn, id).ok());
         let ranks = [("white", rank(game.white)), ("black", rank(game.black))];
         let mine = viewer.filter(|v| game.status == Status::Over && game.side_of(*v).is_some());
-        let score = mine.and_then(|v| ladder::game_score(&conn, &game.id, v).ok().flatten());
+        let score = mine.and_then(|v| ladder::game_score(&conn, &game, v).ok().flatten());
         drop(conn);
         let mut v = game.view(viewer, &names, &|id| online.get(&id).copied().unwrap_or(0) > 0, now_ms());
         for (side, rank) in ranks {
@@ -390,43 +390,49 @@ impl Hub {
         Ok(())
     }
 
-    /// Saves a game that just ended, with its points for the ladder.
+    /// Saves a game that just ended, and counts its best moves for the ranking.
     fn save_ended(&self, g: &Game) -> Result<()> {
-        let mut conn = self.db.write();
-        let tx = conn.transaction()?;
-        g.save(&tx)?;
-        let waiting = ladder::score(&tx, g, ladder::season())?;
-        tx.commit()?;
-        if waiting {
-            self.count_best(g.id.clone(), g.pos.moves.clone());
+        g.save(&self.db.write())?;
+        if ladder::counts(g) {
+            let (hub, id, moves) = (self.clone(), g.id.clone(), g.pos.moves.clone());
+            tokio::spawn(async move { hub.count_best(id, moves).await });
         }
         Ok(())
     }
 
-    /// Finds a finished game's best moves, then shows both players their points.
-    fn count_best(&self, id: String, moves: Vec<String>) {
-        let hub = self.clone();
-        tokio::spawn(async move {
-            let Ok(_permit) = COUNTING.acquire().await else { return };
-            let Ok((white, black)) = tokio::task::spawn_blocking(move || ladder::best_moves(&moves)).await else { return };
-            if let Err(e) = ladder::save_best(&hub.db.write(), &id, white, black) {
-                tracing::error!(error = %e, "saving a game's best moves");
-            }
-            let room = hub.rooms.lock().unwrap().get(&id).cloned();
-            if let Some(room) = room {
-                let _ = room.tx.send(());
-            }
-        });
+    /// Finds a finished game's best moves, then shows both players.
+    async fn count_best(&self, id: String, moves: Vec<String>) {
+        let Ok(_permit) = COUNTING.acquire().await else { return };
+        let Ok((white, black)) = tokio::task::spawn_blocking(move || ladder::best_moves(&moves)).await else { return };
+        if let Err(e) = ladder::save_best(&self.db.write(), &id, white, black) {
+            tracing::error!(error = %e, "saving a game's best moves");
+        }
+        let room = self.rooms.lock().unwrap().get(&id).cloned();
+        if let Some(room) = room {
+            let _ = room.tx.send(());
+        }
     }
 
-    /// Picks up counts a restart cut short.
-    pub fn resume_counts(&self) -> Result<()> {
-        let conn = self.db.read();
-        for id in ladder::waiting(&conn)? {
-            if let Some(g) = Game::load(&conn, &id)? {
-                self.count_best(id, g.pos.moves);
-            }
+    /// Counts best moves in finished games that haven't been through it, one
+    /// after the other: a game that ends meanwhile waits for one at most.
+    pub fn count_waiting(&self) -> Result<()> {
+        let waiting = ladder::waiting(&self.db.read())?;
+        if waiting.is_empty() {
+            return Ok(());
         }
+        let hub = self.clone();
+        tokio::spawn(async move {
+            tracing::info!(games = waiting.len(), "counting best moves");
+            for id in waiting {
+                let game = Game::load(&hub.db.read(), &id);
+                match game {
+                    Ok(Some(g)) => hub.count_best(id, g.pos.moves).await,
+                    Ok(None) => {}
+                    Err(e) => tracing::error!(error = %e, %id, "loading a game to count its best moves"),
+                }
+            }
+            tracing::info!("best moves counted");
+        });
         Ok(())
     }
 

@@ -14,7 +14,6 @@ use crate::friends;
 use crate::game::{self, Game, TimeControl};
 use crate::hub::Action;
 use crate::ladder;
-use crate::leaderboard;
 use crate::limits::{self, Rule};
 use crate::players::{self, Player};
 use crate::store;
@@ -392,20 +391,12 @@ pub async fn dispatch(app: &App, ctx: &mut Ctx, method: &str, body: &Value) -> R
             Ok(json!({"setups": boards::setups(&conn, me)?}))
         }
         "leaderboard" => {
-            let conn = app.db.read();
-            let board = leaderboard::board(&conn, me, 100)?;
-            let mut players = json!(board.players);
-            for p in players.as_array_mut().into_iter().flatten() {
-                p["rank"] = ladder::rank_of(&conn, p["id"].as_i64().unwrap_or_default())?;
-            }
-            let ladder = ladder::view(&conn, me, &ctx.player.name, ladder::season(), 100)?;
-            Ok(json!({"players": players, "you": board.you, "ladder": ladder}))
+            ladder::view(&app.db.read(), me, &ctx.player.name, 100)
         }
         // Someone's page.
         "player" => {
             let b: FriendIn = parse(body)?;
-            let page = ladder::player(&app.db.read(), me, b.id, ladder::season())?;
-            page.ok_or_else(|| oops("There's no such player."))
+            ladder::player(&app.db.read(), me, b.id)?.ok_or_else(|| oops("There's no such player."))
         }
         // Your friend link's secret.
         "friendCode" => {

@@ -189,7 +189,7 @@ type alias Model =
     , free : Maybe FreeState
     , account : AccountForm
     , leaderboard : Maybe (Result String Api.Leaderboard)
-    , profile : Maybe (Result String Api.Profile)
+    , profile : Maybe (Result String Api.Score)
     , toast : Maybe ( Int, String )
     , toastSeq : Int
 
@@ -573,7 +573,7 @@ type Msg
     | SendChat
     | LiveMessage D.Value
     | GotLeaderboard (Result String Api.Leaderboard)
-    | GotProfile (Result String Api.Profile)
+    | GotProfile (Result String Api.Score)
     | GotFriendCode (Result String String)
     | CopyFriendLink
     | UncopyFriendLink
@@ -2650,7 +2650,7 @@ pageTitle model =
         PlayerPage _ ->
             case model.profile of
                 Just (Ok p) ->
-                    p.standing.name ++ " · Cheese"
+                    p.name ++ " · Cheese"
 
                 _ ->
                     "Cheese"
@@ -4538,20 +4538,11 @@ viewOverlay model ps g =
             text ""
 
 
-{-| What you got for the game on the ladder, and what for.
+{-| What the game did for your CPP and rank.
 -}
 viewGameScore : Api.GameScore -> Html Msg
 viewGameScore s =
-    let
-        parts =
-            [ ( capitalize s.result, s.base )
-            , ( "Best moves", Maybe.withDefault 0 s.best )
-            , ( "Underdog bonus", s.bonus )
-            ]
-                |> List.filter (\( _, n ) -> n > 0)
-                |> List.map (\( what, n ) -> what ++ " " ++ String.fromInt n)
-    in
-    a [ classList [ ( "game-score", True ), ( "up", s.up ) ], A.href "/leaderboard", A.title "See the leaderboard" ]
+    a [ classList [ ( "game-score", True ), ( "up", s.up || s.placed ) ], A.href "/leaderboard", A.title "See the leaderboard" ]
         [ rankBadge "badge" s.rank
         , div []
             [ strong []
@@ -4559,28 +4550,30 @@ viewGameScore s =
                     (if s.up then
                         "Rank up! " ++ s.rank.name
 
+                     else if s.placed then
+                        "You got a rank! " ++ s.rank.name
+
                      else
-                        s.rank.name
+                        Maybe.withDefault s.rank.name s.placement
                     )
                 ]
-            , span [ class "score-gain" ] [ text ("+" ++ countPoints s.points) ]
+            , span [ class "score-gain" ]
+                [ text ("CPP " ++ s.cpp ++ "%")
+                , Maybe.map (\c -> span [ class "muted small" ] [ text (" (" ++ c ++ ")") ]) s.change |> Maybe.withDefault (text "")
+                ]
             , span [ class "muted small" ]
-                [ text
-                    (if s.base == 0 then
-                        "A " ++ s.result ++ " only earns points after 20 moves, or by checkmate or stalemate."
-
-                     else
-                        String.join " · " parts
-                            ++ (if s.best == Nothing then
-                                    " · looking for best moves…"
-
-                                else
-                                    ""
-                               )
-                    )
-                ]
+                [ text (Maybe.map (\n -> countBest n ++ " this game") s.best |> Maybe.withDefault "Looking for best moves…") ]
             ]
         ]
+
+
+countBest : Int -> String
+countBest n =
+    if n == 1 then
+        "1 best move"
+
+    else
+        String.fromInt n ++ " best moves"
 
 
 resultActions : Game -> Html Msg
@@ -6163,13 +6156,12 @@ viewLeaderboard model =
             Just (Ok board) ->
                 [ div []
                     [ h1 [] [ text "Leaderboard" ]
-                    , p [ class "muted" ] [ text ("Season " ++ String.fromInt board.ladder.season ++ ", until " ++ board.ladder.ends ++ ". Play people to earn points and climb the ranks. Games against the computer don't count.") ]
+                    , p [ class "muted" ] [ text "Players are ranked by CPP, from all their games against other people. Games against the computer don't count." ]
                     ]
-                , viewRank "Your rank" board.ladder.you
-                , viewLadder model board.ladder
-                , viewPointsHelp board.ladder.ranks
-                , viewChampions board.ladder.champions
-                , viewAllTime model board.players
+                , viewRank "Your rank" board.you
+                , viewCpp model board.players
+                , viewCppHelp board.ranks
+                , viewWinPercents model board.players
                 ]
         )
 
@@ -6197,48 +6189,14 @@ viewProfile model =
 
             Just (Ok p) ->
                 [ div [ class "account-head" ]
-                    [ avatar p.standing.name
+                    [ avatar p.name
                     , div []
-                        [ h1 [] [ text p.standing.name ]
-                        , span [ class "muted small" ] [ text (Maybe.map record p.allTime |> Maybe.withDefault "No games yet") ]
+                        [ h1 [] [ text p.name ]
+                        , span [ class "muted small" ] [ text (record p) ]
                         ]
-                    , case p.allTime of
-                        Just s ->
-                            div [ class "my-score" ] [ strong [ class "score-pct" ] [ text (winPercent s) ], span [ class "muted small" ] [ text "won, all time" ] ]
-
-                        Nothing ->
-                            text ""
+                    , div [ class "my-score" ] (winScore p)
                     ]
-                , viewRank ("Season " ++ String.fromInt p.season) p.standing
-                , if List.isEmpty p.past then
-                    text ""
-
-                  else
-                    div [ class "ladder" ]
-                        [ h2 [] [ text "Past seasons" ]
-                        , ul [ class "scores" ]
-                            (List.map
-                                (\s ->
-                                    li [ class "score" ]
-                                        [ rankBadge "badge" s.rank
-                                        , div [ class "friend-text" ]
-                                            [ strong [] [ text ("Season " ++ String.fromInt s.season) ]
-                                            , span [ class "muted small" ]
-                                                [ text
-                                                    (if s.champion then
-                                                        s.rank.name ++ " · Champion"
-
-                                                     else
-                                                        s.rank.name
-                                                    )
-                                                ]
-                                            ]
-                                        , div [ class "score-points" ] [ strong [ class "score-pct" ] [ text (String.fromInt s.points) ], span [ class "muted small" ] [ text "points" ] ]
-                                        ]
-                                )
-                                p.past
-                            )
-                        ]
+                , viewRank "Rank" p
                 , a [ class "friend-watch", A.href "/leaderboard" ] [ text "See the leaderboard" ]
                 ]
         )
@@ -6249,42 +6207,49 @@ isMe model id =
     Maybe.map (.player >> .id) model.me == Just id
 
 
-viewLadder : Model -> Api.Ladder -> Html Msg
-viewLadder model ladder =
+viewCpp : Model -> List Api.Score -> Html Msg
+viewCpp model players =
     let
         row i s =
             scoreRow model
                 s.id
-                [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
+                [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 && s.ranked ) ] ]
+                    [ text
+                        (if s.ranked then
+                            String.fromInt (i + 1)
+
+                         else
+                            "–"
+                        )
+                    ]
                 , rankBadge "badge" s.rank
                 , div [ class "friend-text" ]
                     [ strong [] [ text s.name ]
                     , span [ class "muted small" ]
                         [ text
-                            (s.rank.name
-                                ++ (if s.games == 0 then
-                                        " · No games yet"
+                            (if s.ranked then
+                                s.rank.name
 
-                                    else
-                                        " · " ++ String.fromInt s.percent ++ "% won"
-                                   )
+                             else
+                                s.next
                             )
                         ]
+                    , span [ class "muted small" ] [ text (countBest s.best) ]
                     ]
                 , div [ class "score-points" ]
-                    [ strong [ class "score-pct" ] [ text (String.fromInt s.points) ]
-                    , span [ class "muted small" ] [ text "points" ]
+                    [ strong [ class "score-pct" ] [ text (s.cpp ++ "%") ]
+                    , span [ class "muted small" ] [ text "CPP" ]
                     ]
                 ]
     in
     div [ class "ladder" ]
-        [ if List.isEmpty ladder.players then
-            div [ class "games-empty" ] [ text "Nobody has points yet this season. Finish a game against a friend to be the first." ]
+        [ if List.isEmpty players then
+            div [ class "games-empty" ] [ text "Nobody's here yet. Finish a game against a friend to be the first." ]
 
           else
-            ol [ class "scores" ] (List.indexedMap row ladder.players)
+            ol [ class "scores" ] (List.indexedMap row players)
         , if Maybe.map (.player >> .claimed) model.me == Just False then
-            p [ class "muted" ] [ a [ class "friend-watch", A.href "/account" ] [ text "Claim your name" ], text " to be on the leaderboard. You keep the points you've earned." ]
+            p [ class "muted" ] [ a [ class "friend-watch", A.href "/account" ] [ text "Claim your name" ], text " to be on the leaderboard. The games you've already played count." ]
 
           else
             text ""
@@ -6296,96 +6261,45 @@ rankBadge kind rank =
     img [ class kind, A.src ("/assets/badges/" ++ rank.badge ++ ".webp"), A.alt "", A.title rank.name ] []
 
 
-{-| Someone's rank this season and how far off the next one is.
+{-| Someone's rank and CPP, and how far off the next rank is.
 -}
-viewRank : String -> Api.Standing -> Html Msg
-viewRank whose you =
+viewRank : String -> Api.Score -> Html Msg
+viewRank whose s =
     div [ class "card my-rank" ]
-        [ rankBadge "badge badge-big" you.rank
+        [ rankBadge "badge badge-big" s.rank
         , div [ class "my-rank-text" ]
             [ span [ class "muted small" ] [ text whose ]
-            , h2 [] [ text you.rank.name ]
-            , p [] [ strong [] [ text (countPoints you.points) ] ]
-            , case you.next of
-                Just next ->
-                    let
-                        done =
-                            100 * toFloat (you.points - you.rank.from) / toFloat (max 1 (next.from - you.rank.from))
-                    in
-                    div []
-                        [ div [ class "rank-bar" ] [ span [ A.style "width" (String.fromFloat done ++ "%") ] [] ]
-                        , span [ class "muted small" ] [ text (String.fromInt (next.from - you.points) ++ " more to reach " ++ next.name) ]
-                        ]
-
-                Nothing ->
-                    span [ class "muted small" ] [ text "The top rank. There's nowhere left to climb!" ]
+            , h2 [] [ text s.rank.name ]
+            , p [] [ strong [] [ text ("CPP " ++ s.cpp ++ "%") ], span [ class "muted" ] [ text (" · " ++ countBest s.best) ] ]
+            , div [ class "rank-bar" ] [ span [ A.style "width" (String.fromFloat s.progress ++ "%") ] [] ]
+            , span [ class "muted small" ] [ text s.next ]
             ]
         ]
 
 
-countPoints : Int -> String
-countPoints n =
-    if n == 1 then
-        "1 point"
-
-    else
-        String.fromInt n ++ " points"
-
-
-{-| The numbers are `src/ladder.rs`'s.
+{-| The system itself is in `src/ladder.rs`.
 -}
-viewPointsHelp : List Api.Rank -> Html Msg
-viewPointsHelp ranks =
-    let
-        line what points =
-            li [] [ span [] [ text what ], strong [] [ text points ] ]
-    in
+viewCppHelp : List ( Api.Rank, String ) -> Html Msg
+viewCppHelp ranks =
     Html.details [ class "card points-help" ]
-        [ Html.summary [] [ text "How points and ranks work" ]
-        , ul [ class "points-list" ]
-            [ line "Win" "30"
-            , line "Draw" "20"
-            , line "Loss" "10"
-            , line "Each best move, up to 5 a game" "+1"
-            , line "Beating someone ranked higher, for each main rank above you (up to 15)" "+5"
-            ]
+        [ Html.summary [] [ text "How CPP and ranks work" ]
+        , p [] [ text "Start with the percentage of games you won, out of your wins and losses. Best moves raise it, and the fewer games you've lost, the more each one is worth." ]
+        , p [ class "formula" ] [ text "CPP = wins ÷ (wins + losses) × 100 × (1 + 0.005 × best moves ÷ losses)" ]
+        , p [ class "muted small" ] [ text "With no losses, divide the best moves by 1. You get a rank after 15 games: draws count towards those but don't change your CPP. It can go over 100%." ]
         , p [ class "muted small" ] [ text "A best move is checkmate, or a move that was clearly better than anything else you could have played." ]
-        , p [ class "muted small" ] [ text "A loss or draw only earns points if the game lasts 20 moves, or ends in checkmate or stalemate. Points never go down, and everyone starts again at 0 each season." ]
         , ul [ class "rank-grid" ]
-            (List.map (\r -> li [] [ rankBadge "badge" r, strong [] [ text r.name ], span [ class "muted small" ] [ text (String.fromInt r.from) ] ]) ranks)
+            (List.map (\( r, from ) -> li [] [ rankBadge "badge" r, strong [] [ text r.name ], span [ class "muted small" ] [ text from ] ]) ranks)
         ]
 
 
-viewChampions : List Api.Champion -> Html Msg
-viewChampions champions =
-    if List.isEmpty champions then
-        text ""
-
-    else
-        div [ class "ladder" ]
-            [ h2 [] [ text "Past champions" ]
-            , ul [ class "scores" ]
-                (List.map
-                    (\c ->
-                        li [ class "score" ]
-                            [ rankBadge "badge" c.rank
-                            , div [ class "friend-text" ] [ strong [] [ text c.name ], span [ class "muted small" ] [ text ("Season " ++ String.fromInt c.season ++ " · " ++ c.rank.name) ] ]
-                            , div [ class "score-points" ] [ strong [ class "score-pct" ] [ text (String.fromInt c.points) ], span [ class "muted small" ] [ text "points" ] ]
-                            ]
-                    )
-                    champions
-                )
-            ]
-
-
-viewAllTime : Model -> List Api.Score -> Html Msg
-viewAllTime model players =
+viewWinPercents : Model -> List Api.Score -> Html Msg
+viewWinPercents model players =
     let
         row i s =
             scoreRow model
                 s.id
                 [ span [ classList [ ( "score-rank", True ), ( "first", i == 0 ) ] ] [ text (String.fromInt (i + 1)) ]
-                , Maybe.map (rankBadge "badge") s.rank |> Maybe.withDefault (avatar s.name)
+                , rankBadge "badge" s.rank
                 , div [ class "friend-text" ]
                     [ strong [] [ text s.name ]
                     , span [ class "muted small" ] [ text (record s) ]
@@ -6399,10 +6313,10 @@ viewAllTime model players =
     else
         div [ class "ladder" ]
             [ div []
-                [ h2 [] [ text "All time" ]
-                , p [ class "muted small" ] [ text "The share of games won against other people. A draw counts as half a win." ]
+                [ h2 [] [ text "Win percentage" ]
+                , p [ class "muted small" ] [ text "Not the same as CPP: a draw counts as half a win here, and best moves don't count." ]
                 ]
-            , ol [ class "scores" ] (List.indexedMap row players)
+            , ol [ class "scores" ] (List.indexedMap row (List.sortBy (\s -> ( -(winShare s), -(played s) )) players))
             ]
 
 
@@ -6412,26 +6326,40 @@ viewMyScore : Model -> Html Msg
 viewMyScore model =
     case model.leaderboard of
         Just (Ok board) ->
-            a [ class "my-score", A.href "/leaderboard", A.title "See the leaderboard" ]
-                (case board.you of
-                    Just s ->
-                        [ strong [ class "score-pct" ] [ text (winPercent s) ]
-                        , span [ class "muted small" ] [ text (record s) ]
-                        ]
-
-                    Nothing ->
-                        [ strong [ class "score-pct" ] [ text "–" ]
-                        , span [ class "muted small" ] [ text "No games yet" ]
-                        ]
-                )
+            a [ class "my-score", A.href "/leaderboard", A.title "See the leaderboard" ] (winScore board.you)
 
         _ ->
             text ""
 
 
+winScore : Api.Score -> List (Html msg)
+winScore s =
+    [ strong [ class "score-pct" ]
+        [ text
+            (if played s == 0 then
+                "–"
+
+             else
+                winPercent s
+            )
+        ]
+    , span [ class "muted small" ] [ text "win percentage" ]
+    ]
+
+
+played : Api.Score -> Int
+played s =
+    s.wins + s.draws + s.losses
+
+
+winShare : Api.Score -> Float
+winShare s =
+    (toFloat s.wins + 0.5 * toFloat s.draws) / toFloat (max 1 (played s))
+
+
 winPercent : Api.Score -> String
 winPercent s =
-    String.fromInt (round (100 * (toFloat s.wins + 0.5 * toFloat s.draws) / toFloat (max 1 s.games))) ++ "%"
+    String.fromInt (round (100 * winShare s)) ++ "%"
 
 
 record : Api.Score -> String
@@ -6444,7 +6372,7 @@ record s =
             else
                 ""
            )
-        ++ String.fromInt (s.games - s.wins - s.draws)
+        ++ String.fromInt s.losses
         ++ " lost"
 
 
@@ -6498,7 +6426,7 @@ viewAccount model =
                     ]
                 , case model.leaderboard of
                     Just (Ok board) ->
-                        viewRank "Your rank" board.ladder.you
+                        viewRank "Your rank" board.you
 
                     _ ->
                         text ""

@@ -289,7 +289,8 @@ fn merge(conn: &Connection, guest: i64, into: i64) -> Result<()> {
     conn.execute("UPDATE games SET creator_id = ?2 WHERE creator_id = ?1", params![guest, into])?;
     crate::friends::merge(conn, guest, into)?;
     crate::boards::merge(conn, guest, into)?;
-    crate::ladder::merge(conn, guest, into)?;
+    // The old points ladder's (see migration 0012).
+    conn.execute("UPDATE OR IGNORE scores SET player_id = ?2 WHERE player_id = ?1", [guest, into])?;
     // The account's own preferences win over the guest's.
     conn.execute(
         "UPDATE players SET prefs = COALESCE(prefs, (SELECT prefs FROM players WHERE id = ?1)) WHERE id = ?2",
