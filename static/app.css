@@ -899,6 +899,9 @@ a.score:hover { background: var(--surface-2); }
   }
   .panel { width: var(--board); height: auto; min-height: 0; }
   .moves { max-height: 168px; }
+  /* Under the board, chat comes first; only a draw offer goes above it. */
+  .panel .chat { order: -1; padding: 0 0 12px; border-top: 0; border-bottom: 1px solid var(--line); }
+  .panel > .offer { order: -2; }
 }
 
 @media (max-width: 820px) {
@@ -1235,6 +1238,8 @@ html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 
 @media (max-width: 1240px) {
   html[data-piper="split"] .play { --board: min(calc(100vw - var(--piper-right) - 60px), calc(100dvh - 230px), 640px); grid-template-columns: 1fr; justify-items: center; }
   html[data-piper="split"] .panel { width: var(--board); height: auto; min-height: 0; }
+  html[data-piper="split"] .panel .chat { order: -1; padding: 0 0 12px; border-top: 0; border-bottom: 1px solid var(--line); }
+  html[data-piper="split"] .panel > .offer { order: -2; }
   html[data-piper="split"] .panel.moves-closed:not(.chat-closed) .chat-log { height: 150px; }
 }
 /* On a phone the call sits where the top bar was, and the board shrinks if
